@@ -21,6 +21,7 @@ Un movimiento no captura. No se puede ocupar una casilla propia ni entrar en la 
 - La pelota siempre está en una casilla y la posesión identifica al equipo que puede usarla.
 - Un **pase** va hasta tres casillas en línea recta o diagonal hacia un compañero. Un compañero no puede bloquear la ruta.
 - Si un rival ocupa la ruta, el pase se juega igualmente y el primer rival intercepta. La posesión cambia de inmediato.
+- **Gambetear** requiere que el portador tenga una marca rival adyacente. Puede salir a una casilla vacía con desplazamiento en L, siempre que una de las dos rutas de dos pasos esté libre y la casilla de llegada no tenga doble cobertura rival. La pelota acompaña al jugador.
 - El **fuera de juego simplificado** se aplica solo a un pase hacia adelante en la zona de ataque: el receptor no puede estar más cerca del arco que la pelota y la línea del último defensor de campo.
 - Una **presión** requiere estar junto al jugador rival que tiene la pelota. La presión es legal si el equipo que presiona tiene al menos tanto apoyo adyacente como el rival. La pelota pasa al jugador que presiona.
 

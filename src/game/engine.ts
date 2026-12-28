@@ -106,6 +106,18 @@ function goalkeeperArea(team: Team, pos: Position): boolean {
   return team === 'azul' ? pos.y >= BOARD_HEIGHT - 2 : pos.y <= 1
 }
 
+function dribbleRouteIsClear(state: GameState, from: Position, to: Position): boolean {
+  const dx = to.x - from.x
+  const dy = to.y - from.y
+  const horizontalFirst = { x: from.x + Math.sign(dx), y: from.y }
+  const verticalFirst = { x: from.x, y: from.y + Math.sign(dy) }
+  const corner = { x: from.x + Math.sign(dx), y: from.y + Math.sign(dy) }
+  const routes = Math.abs(dx) === 2
+    ? [[horizontalFirst, corner], [verticalFirst, corner]]
+    : [[verticalFirst, corner], [horizontalFirst, corner]]
+  return routes.some((route) => route.every((point) => !getPlayerAt(state, point)))
+}
+
 function movementTargets(state: GameState, player: Player, maxDistance = 99): Position[] {
   const candidates: Position[] = []
   const addRay = (dx: number, dy: number, max: number) => {
@@ -158,6 +170,24 @@ export function legalMoveTargets(state: GameState, playerId: string): Position[]
   return movementTargets(state, player, hasBall ? 1 : 99)
 }
 
+export function legalDribbleTargets(state: GameState, playerId: string): Position[] {
+  const player = getPlayer(state, playerId)
+  const carrier = getBallCarrier(state)
+  if (!player || !carrier || player.id !== carrier.id || player.team !== state.turn) return []
+
+  const nearbyRivals = state.players.filter((candidate) => candidate.team !== player.team && distance(candidate.pos, player.pos) === 1)
+  if (!nearbyRivals.length) return []
+
+  const targets: Position[] = []
+  for (const [dx, dy] of [[2, 1], [2, -1], [-2, 1], [-2, -1], [1, 2], [1, -2], [-1, 2], [-1, -2]] as Array<[number, number]>) {
+    const target = { x: player.pos.x + dx, y: player.pos.y + dy }
+    if (!isInsideBoard(target) || getPlayerAt(state, target) || !dribbleRouteIsClear(state, player.pos, target)) continue
+    const rivalCover = state.players.filter((candidate) => candidate.team !== player.team && distance(candidate.pos, target) === 1).length
+    if (rivalCover < 2) targets.push(target)
+  }
+  return uniquePositions(targets)
+}
+
 export function isOffside(state: GameState, passer: Player, receiver: Player): boolean {
   if (!isInAttackZone(receiver.team, receiver.pos)) return false
   const d = direction(passer.team)
@@ -166,6 +196,8 @@ export function isOffside(state: GameState, passer: Player, receiver: Player): b
   const defenders = state.players.filter((player) => player.team !== passer.team && player.role !== 'arquero')
   if (!defenders.length) return false
   const lastDefender = passer.team === 'azul' ? Math.min(...defenders.map((p) => p.pos.y)) : Math.max(...defenders.map((p) => p.pos.y))
+  // In this simplified version the passer is standing on the ball. The
+  // receiver must stay behind both the ball and the defensive line.
   return (receiver.pos.y - passer.pos.y) * d > 0 && (receiver.pos.y - lastDefender) * d > 0
 }
 
@@ -202,6 +234,7 @@ export function getActionOptions(state: GameState, playerId: string): ActionOpti
   const player = getPlayer(state, playerId)
   if (!player || player.team !== state.turn || state.status !== 'playing') return []
   const options: ActionOption[] = legalMoveTargets(state, playerId).map((to) => ({ action: { type: 'move', playerId, to }, label: 'Mover' }))
+  legalDribbleTargets(state, playerId).forEach((to) => options.push({ action: { type: 'dribble', playerId, to }, label: 'Gambetear' }))
   legalPassTargets(state, playerId).forEach((to) => options.push({ action: { type: 'pass', playerId, to }, label: 'Pasar' }))
   legalTackleTargets(state, playerId).forEach((targetId) => options.push({ action: { type: 'tackle', playerId, targetId }, label: 'Presionar' }))
   legalShotTargets(state, player).forEach((target) => options.push({ action: { type: 'shoot', playerId, target }, label: 'Rematar' }))
@@ -218,6 +251,7 @@ export function explainInvalidAction(state: GameState, action: Action): string |
   if (!player) return 'Ese jugador no existe.'
   if (player.team !== state.turn) return 'Ahora juega el otro equipo.'
   if (action.type === 'move' && !legalMoveTargets(state, action.playerId).some((p) => samePosition(p, action.to))) return 'Ese movimiento no está habilitado para el rol o está ocupado.'
+  if (action.type === 'dribble' && !legalDribbleTargets(state, action.playerId).some((p) => samePosition(p, action.to))) return 'La gambeta necesita una marca cerca, una ruta libre y una salida sin doble cobertura.'
   if (action.type === 'pass' && !legalPassTargets(state, action.playerId).some((p) => samePosition(p, action.to))) return 'La línea de pase está bloqueada o el receptor está adelantado.'
   if (action.type === 'tackle' && !legalTackleTargets(state, action.playerId).includes(action.targetId)) return 'La presión necesita cercanía y apoyo.'
   if (action.type === 'shoot' && !legalShotTargets(state, player).some((p) => samePosition(p, action.target))) return 'El remate requiere pelota, espacio y zona de ataque.'
@@ -236,6 +270,12 @@ export function applyAction(state: GameState, action: Action): GameState {
     playerById(next, player.id).pos = action.to
     if (samePosition(state.ball, player.pos) && player.team === state.possession) next.ball = action.to
     event = `${player.name} se mueve ${formatPosition(action.to)}.`
+  }
+  if (action.type === 'dribble') {
+    playerById(next, player.id).pos = action.to
+    next.ball = action.to
+    next.possession = player.team
+    event = `${player.name} gambetea y sale por ${formatPosition(action.to)}.`
   }
   if (action.type === 'pass') {
     const receiver = next.players.find((candidate) => candidate.team === player.team && samePosition(candidate.pos, action.to))!
@@ -285,6 +325,7 @@ export function applyAction(state: GameState, action: Action): GameState {
   }
   if (next.status === 'playing' && scoredGoal) next.actionCount += 1
   if (next.status === 'playing' && next.actionCount >= MAX_ACTIONS) finishByScore(next)
+  if (next.status === 'playing' && getLegalActions(next).length === 0) finishByScore(next)
   next.lastEvent = event
   next.history = [event, ...state.history].slice(0, 8)
   return next

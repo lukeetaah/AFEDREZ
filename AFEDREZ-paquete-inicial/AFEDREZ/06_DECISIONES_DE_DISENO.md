@@ -10,6 +10,10 @@
 6. **Arquero como bloqueador de zona:** puede moverse poco pero cubre objetivos cercanos. No es invulnerable.
 7. **Reinicio al gol:** evita saques ambiguos y previene bloqueos permanentes.
 8. **WebRTC sin backend:** PeerJS resuelve la señalización liviana; el anfitrión es la autoridad que valida cada acción.
+9. **Base de despliegue configurable:** Vercel sirve desde `/`; GitHub Pages usa `VITE_BASE_PATH=/AFEDREZ/`. Una base fija de repositorio provocaba que Vercel cargara el HTML sin encontrar los módulos JavaScript.
+10. **Bloqueo explícito de partidas:** si después de una acción el equipo al que le toca no tiene jugadas legales, el partido termina por el marcador actual en vez de dejar una pantalla sin salida.
+11. **Feedback de estado visible:** el último evento se muestra sobre la cancha, además del historial, para que un pase cortado, una atajada o una invalidación no parezcan una falta de respuesta.
+12. **Gambeta contextual:** el portador puede quebrar una marca cercana con un movimiento en L si hay una ruta libre y no existe doble cobertura en la salida. Es una herramienta de recuperación, no un salto gratuito.
 
 ## Riesgos abiertos
 

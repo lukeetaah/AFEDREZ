@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { applyAction, createInitialState, getActionOptions, getBallCarrier, getLegalActions, isOffside, legalMoveTargets, legalPassTargets, legalTackleTargets } from './engine'
+import { applyAction, createInitialState, getActionOptions, getBallCarrier, getLegalActions, isOffside, legalDribbleTargets, legalMoveTargets, legalPassTargets, legalTackleTargets } from './engine'
 import type { GameState, Player } from './types'
 
 const blue = (state: GameState, role: Player['role']) => state.players.find((player) => player.team === 'azul' && player.role === role)!
@@ -44,6 +44,32 @@ describe('motor determinista de AFEDREZ', () => {
     const next = applyAction(state, action)
     expect(next.possession).toBe('rojo')
     expect(next.lastEvent).toMatch(/cortado/i)
+  })
+
+  it('no permite atravesar a un compañero en la línea de pase', () => {
+    const state = createInitialState()
+    const passer = blue(state, 'enganche')
+    const receiver = blue(state, 'delantero')
+    const teammate = blue(state, 'volante')
+    state.ball = { ...passer.pos }
+    receiver.pos = { x: 4, y: 1 }
+    teammate.pos = { x: 4, y: 2 }
+    expect(legalPassTargets(state, passer.id)).not.toContainEqual(receiver.pos)
+  })
+
+  it('permite una gambeta solo con marca cercana y ruta en L despejada', () => {
+    const state = createInitialState()
+    const carrier = blue(state, 'enganche')
+    state.ball = { ...carrier.pos }
+    const midfielders = state.players.filter((player) => player.team === 'azul' && player.role === 'volante')
+    midfielders[0].pos = { x: 0, y: 6 }
+    midfielders[1].pos = { x: 8, y: 6 }
+    const target = { x: 2, y: 4 }
+    expect(legalDribbleTargets(state, carrier.id)).toContainEqual(target)
+    const next = applyAction(state, { type: 'dribble', playerId: carrier.id, to: target })
+    expect(next.ball).toEqual(target)
+    expect(getBallCarrier(next)?.id).toBe(carrier.id)
+    expect(next.lastEvent).toMatch(/gambetea/i)
   })
 
   it('recupera con presión cuando hay cercanía y apoyo suficiente', () => {
@@ -98,6 +124,15 @@ describe('motor determinista de AFEDREZ', () => {
     expect(current.status).toBe('finished')
     expect(current.winner).toBe('azul')
     expect(getLegalActions(current)).toHaveLength(0)
+  })
+
+  it('termina en empate si el turno siguiente queda sin jugadas', () => {
+    const state = createInitialState()
+    state.players = state.players.filter((player) => player.team === 'azul')
+    const defender = blue(state, 'defensor')
+    const next = applyAction(state, { type: 'move', playerId: defender.id, to: { x: 2, y: 4 } })
+    expect(next.status).toBe('finished')
+    expect(next.winner).toBe('draw')
   })
 
   it('expone opciones de acción para la interfaz', () => {

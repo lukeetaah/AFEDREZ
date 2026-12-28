@@ -18,6 +18,7 @@ export type Player = {
 
 export type Action =
   | { type: 'move'; playerId: string; to: Position }
+  | { type: 'dribble'; playerId: string; to: Position }
   | { type: 'pass'; playerId: string; to: Position }
   | { type: 'tackle'; playerId: string; targetId: string }
   | { type: 'shoot'; playerId: string; target: Position }

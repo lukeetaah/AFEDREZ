@@ -15,6 +15,7 @@ function scoreAction(state: GameState, action: Action, team: Team): number {
   if (!player) return -999
   if (action.type === 'shoot') return 100 + (action.target.x === 4 ? 8 : 0)
   if (action.type === 'tackle') return 70 + (player.role === 'defensor' ? 8 : 0)
+  if (action.type === 'dribble') return 62 + (team === 'azul' ? player.pos.y - action.to.y : action.to.y - player.pos.y)
   if (action.type === 'pass') {
     const target = action.to
     const goalDistance = team === 'azul' ? target.y : 6 - target.y
