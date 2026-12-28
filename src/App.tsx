@@ -115,7 +115,7 @@ function App() {
   }
 
   const selectPlayer = (player: Player) => {
-    if (state.status !== 'playing' || player.team !== state.turn || player.team !== localTeam || (mode === 'ia' && state.turn === 'rojo')) return
+    if (state.status !== 'playing' || player.team !== state.turn || (mode !== 'local' && player.team !== localTeam) || (mode === 'ia' && state.turn === 'rojo')) return
     setSelectedId(player.id)
     setPendingOptions([])
   }
@@ -192,7 +192,7 @@ function OnlineLobby({ link, status, connected, onCopy, onEnter, onBack }: { lin
 }
 
 function GameScreen({ state, mode, localTeam, selectedId, pendingOptions, winnerLabel, onlineStatus, onCellClick, onSelectPlayer, onChooseAction, onReset, onExit, onClearSelection, onHowTo }: { state: GameState; mode: GameMode; localTeam: Team; selectedId?: string; pendingOptions: Action[]; winnerLabel: string; onlineStatus: string; onCellClick: (pos: Position) => void; onSelectPlayer: (player: Player) => void; onChooseAction: (action: Action) => void; onReset: () => void; onExit: () => void; onClearSelection: () => void; onHowTo: () => void }) {
-  const isMyTurn = state.turn === localTeam && state.status === 'playing'
+  const isMyTurn = (mode === 'local' || state.turn === localTeam) && state.status === 'playing'
   const selected = selectedId ? state.players.find((player) => player.id === selectedId) : undefined
   const options = selected ? getActionOptions(state, selected.id) : []
   const carrier = getBallCarrier(state)
