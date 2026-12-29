@@ -6,9 +6,11 @@ import {
   type Action,
   type ActionOption,
   type GameState,
+  type NarrativeEntry,
   type Player,
   type Position,
   type Role,
+  type ShotOutcome,
   type Team,
   isInsideBoard,
   otherTeam,
@@ -47,6 +49,10 @@ export function createInitialState(): GameState {
     status: 'playing',
     lastEvent: 'Saque inicial. Abrí la cancha y encontrá el pase.',
     history: [],
+    narrative: [
+      { turn: 0, kind: 'match', text: 'Saque inicial en el potrero. Barrio Sur tiene la pelota en el círculo central.' },
+      { turn: 0, kind: 'coach', text: 'Objetivo: llegá al área rival (las últimas 2 filas) para quedar mano a mano y rematar a un palo libre.' },
+    ],
     kickoffNumber: 0,
   }
 }
@@ -77,6 +83,14 @@ export function isGoalCell(pos: Position): boolean {
 
 export function isInAttackZone(team: Team, pos: Position): boolean {
   return team === 'azul' ? pos.y <= 2 : pos.y >= BOARD_HEIGHT - 3
+}
+
+/**
+ * Inside the rival's 6-yard box (last 2 rows): close-range shots here
+ * beat a centered goalkeeper as long as the chosen goalpost isn't directly covered.
+ */
+export function isInBox(team: Team, pos: Position): boolean {
+  return team === 'azul' ? pos.y <= 1 : pos.y >= BOARD_HEIGHT - 2
 }
 
 function direction(team: Team): number {
@@ -118,6 +132,12 @@ function dribbleRouteIsClear(state: GameState, from: Position, to: Position): bo
   return routes.some((route) => route.every((point) => !getPlayerAt(state, point)))
 }
 
+function canOccupyCell(player: Player, target: Position): boolean {
+  if (!isInsideBoard(target)) return false
+  if (player.role !== 'arquero' && isGoalCell(target)) return false
+  return true
+}
+
 function movementTargets(state: GameState, player: Player, maxDistance = 99): Position[] {
   const candidates: Position[] = []
   const addRay = (dx: number, dy: number, max: number) => {
@@ -125,12 +145,12 @@ function movementTargets(state: GameState, player: Player, maxDistance = 99): Po
       const target = { x: player.pos.x + dx * step, y: player.pos.y + dy * step }
       if (!isInsideBoard(target)) break
       if (getPlayerAt(state, target)) break
-      candidates.push(target)
+      if (canOccupyCell(player, target)) candidates.push(target)
     }
   }
   const addStep = (dx: number, dy: number) => {
     const target = { x: player.pos.x + dx, y: player.pos.y + dy }
-    if (isInsideBoard(target) && !getPlayerAt(state, target)) candidates.push(target)
+    if (canOccupyCell(player, target) && !getPlayerAt(state, target)) candidates.push(target)
   }
 
   switch (player.role) {
@@ -165,7 +185,7 @@ export function legalMoveTargets(state: GameState, playerId: string): Position[]
   if (!player || player.team !== state.turn) return []
   const hasBall = samePosition(player.pos, state.ball) && player.team === state.possession
   if (hasBall) {
-    return uniquePositions([-1, 0, 1].flatMap((dx) => [-1, 0, 1].map((dy) => ({ x: player.pos.x + dx, y: player.pos.y + dy }))).filter((target) => (target.x !== player.pos.x || target.y !== player.pos.y) && isInsideBoard(target) && !getPlayerAt(state, target)))
+    return uniquePositions([-1, 0, 1].flatMap((dx) => [-1, 0, 1].map((dy) => ({ x: player.pos.x + dx, y: player.pos.y + dy }))).filter((target) => (target.x !== player.pos.x || target.y !== player.pos.y) && canOccupyCell(player, target) && !getPlayerAt(state, target)))
   }
   return movementTargets(state, player, hasBall ? 1 : 99)
 }
@@ -181,7 +201,7 @@ export function legalDribbleTargets(state: GameState, playerId: string): Positio
   const targets: Position[] = []
   for (const [dx, dy] of [[2, 1], [2, -1], [-2, 1], [-2, -1], [1, 2], [1, -2], [-1, 2], [-1, -2]] as Array<[number, number]>) {
     const target = { x: player.pos.x + dx, y: player.pos.y + dy }
-    if (!isInsideBoard(target) || getPlayerAt(state, target) || !dribbleRouteIsClear(state, player.pos, target)) continue
+    if (!canOccupyCell(player, target) || getPlayerAt(state, target) || !dribbleRouteIsClear(state, player.pos, target)) continue
     const rivalCover = state.players.filter((candidate) => candidate.team !== player.team && distance(candidate.pos, target) === 1).length
     if (rivalCover < 2) targets.push(target)
   }
@@ -214,16 +234,87 @@ export function legalPassTargets(state: GameState, playerId: string): Position[]
     .map((receiver) => receiver.pos)
 }
 
-function legalShotTargets(state: GameState, player: Player): Position[] {
+export function evaluatePass(state: GameState, passer: Player, to: Position): { interceptedBy?: Player } {
+  const interceptedBy = pathBetween(passer.pos, to)
+    .map((point) => getPlayerAt(state, point))
+    .find((candidate) => candidate && candidate.team !== passer.team)
+  return { interceptedBy }
+}
+
+function shotPathClear(state: GameState, from: Position, target: Position, shooterId: string): boolean {
+  if (!isPathClear(state, from, target, shooterId)) return false
+  const onGoalLine = getPlayerAt(state, target)
+  if (onGoalLine && onGoalLine.role !== 'arquero') return false
+  return true
+}
+
+export function goalkeeperSaves(state: GameState, shooter: Player, target: Position): { saved: boolean; goalkeeper?: Player } {
+  const goalkeeper = state.players.find((candidate) => candidate.team !== shooter.team && candidate.role === 'arquero')
+  if (!goalkeeper) return { saved: false }
+  const goalY = shooter.team === 'azul' ? 0 : BOARD_HEIGHT - 1
+  const closeRange = Math.abs(shooter.pos.y - goalY) <= 1
+  if (!goalkeeperArea(goalkeeper.team, goalkeeper.pos)) {
+    return { saved: samePosition(goalkeeper.pos, target), goalkeeper }
+  }
+  const reach = closeRange ? 0 : 1
+  return {
+    saved: Math.abs(goalkeeper.pos.x - target.x) <= reach,
+    goalkeeper,
+  }
+}
+
+export function evaluateShot(
+  state: GameState,
+  shooter: Player,
+  target: Position,
+): { legal: boolean; outcome: ShotOutcome; reason: string; goalkeeper?: Player } {
+  const goalY = shooter.team === 'azul' ? 0 : BOARD_HEIGHT - 1
+  if (target.y !== goalY || target.x < 3 || target.x > 5) {
+    return { legal: false, outcome: 'blocked', reason: 'El remate debe apuntar a uno de los tres palos del arco rival.' }
+  }
+  if (shooter.team !== state.possession || !samePosition(shooter.pos, state.ball)) {
+    return { legal: false, outcome: 'blocked', reason: 'Necesitás tener la pelota para rematar.' }
+  }
+  if (!isInAttackZone(shooter.team, shooter.pos)) {
+    return { legal: false, outcome: 'blocked', reason: 'Acercate a la zona de ataque (últimas 3 filas) para rematar.' }
+  }
+  if (Math.abs(target.x - shooter.pos.x) > 2 || Math.abs(target.y - shooter.pos.y) > 3) {
+    return { legal: false, outcome: 'blocked', reason: 'Ese palo queda demasiado lejos desde tu ángulo.' }
+  }
+  if (!shotPathClear(state, shooter.pos, target, shooter.id)) {
+    return { legal: false, outcome: 'blocked', reason: 'Hay un jugador bloqueando la línea de remate.' }
+  }
+  const { saved, goalkeeper } = goalkeeperSaves(state, shooter, target)
+  if (saved) {
+    const closeRange = Math.abs(shooter.pos.y - goalY) <= 1
+    return {
+      legal: true,
+      outcome: 'saved',
+      goalkeeper,
+      reason: closeRange
+        ? `${goalkeeper?.name ?? 'El arquero'} cubre ese palo. Probá otro palo.`
+        : `${goalkeeper?.name ?? 'El arquero'} llega a volar desde el centro. Entrá al área o movelo.`,
+    }
+  }
+  return {
+    legal: true,
+    outcome: 'goal',
+    goalkeeper,
+    reason: '¡Arco abierto! Si rematás ahí es GOL.',
+  }
+}
+
+export function legalShotTargets(state: GameState, player: Player): Position[] {
   if (player.team !== state.turn || player.team !== state.possession || !samePosition(player.pos, state.ball) || !isInAttackZone(player.team, player.pos)) return []
   const goalY = player.team === 'azul' ? 0 : BOARD_HEIGHT - 1
-  return [3, 4, 5].map((x) => ({ x, y: goalY })).filter((target) => Math.abs(target.x - player.pos.x) <= 2 && Math.abs(target.y - player.pos.y) <= 3 && isPathClear(state, player.pos, target, player.id))
+  return [3, 4, 5].map((x) => ({ x, y: goalY })).filter((target) => Math.abs(target.x - player.pos.x) <= 2 && Math.abs(target.y - player.pos.y) <= 3 && shotPathClear(state, player.pos, target, player.id))
 }
 
 export function legalTackleTargets(state: GameState, playerId: string): string[] {
   const challenger = getPlayer(state, playerId)
   const carrier = getBallCarrier(state)
   if (!challenger || !carrier || challenger.team !== state.turn || challenger.team === carrier.team || distance(challenger.pos, carrier.pos) !== 1) return []
+  if (challenger.id === state.lastTackleTargetId) return []
   const support = state.players.filter((p) => p.team === carrier.team && p.id !== carrier.id && distance(p.pos, carrier.pos) <= 1).length
   const pressure = state.players.filter((p) => p.team === challenger.team && p.id !== challenger.id && distance(p.pos, challenger.pos) <= 1).length
   if (pressure < support) return []
@@ -233,12 +324,69 @@ export function legalTackleTargets(state: GameState, playerId: string): string[]
 export function getActionOptions(state: GameState, playerId: string): ActionOption[] {
   const player = getPlayer(state, playerId)
   if (!player || player.team !== state.turn || state.status !== 'playing') return []
-  const options: ActionOption[] = legalMoveTargets(state, playerId).map((to) => ({ action: { type: 'move', playerId, to }, label: 'Mover' }))
-  legalDribbleTargets(state, playerId).forEach((to) => options.push({ action: { type: 'dribble', playerId, to }, label: 'Gambetear' }))
-  legalPassTargets(state, playerId).forEach((to) => options.push({ action: { type: 'pass', playerId, to }, label: 'Pasar' }))
-  legalTackleTargets(state, playerId).forEach((targetId) => options.push({ action: { type: 'tackle', playerId, targetId }, label: 'Presionar' }))
-  legalShotTargets(state, player).forEach((target) => options.push({ action: { type: 'shoot', playerId, target }, label: 'Rematar' }))
+  const hasBall = samePosition(player.pos, state.ball) && player.team === state.possession
+  const options: ActionOption[] = legalMoveTargets(state, playerId).map((to) => ({
+    action: { type: 'move', playerId, to },
+    label: hasBall ? 'Conducir' : 'Mover',
+    hint: hasBall && isInBox(player.team, to) ? '¡Entrás al área!' : undefined,
+  }))
+  legalDribbleTargets(state, playerId).forEach((to) =>
+    options.push({
+      action: { type: 'dribble', playerId, to },
+      label: 'Gambetear',
+      hint: isInBox(player.team, to) ? 'Salida al área' : 'Quiebre en L',
+    }),
+  )
+  legalPassTargets(state, playerId).forEach((to) => {
+    const { interceptedBy } = evaluatePass(state, player, to)
+    const receiver = getPlayerAt(state, to)
+    options.push({
+      action: { type: 'pass', playerId, to },
+      label: interceptedBy ? `Pasar (corta ${interceptedBy.name})` : `Pasar a ${receiver?.name ?? 'compañero'}`,
+      hint: interceptedBy ? `Riesgo: ${interceptedBy.name} está en la línea` : isInBox(player.team, to) ? 'Pase de gol al área' : 'Línea limpia',
+      meta: { intercepted: Boolean(interceptedBy), reason: interceptedBy ? `${interceptedBy.name} intercepta este pase` : undefined },
+    })
+  })
+  legalTackleTargets(state, playerId).forEach((targetId) =>
+    options.push({ action: { type: 'tackle', playerId, targetId }, label: 'Presionar', hint: 'Recuperar la pelota' }),
+  )
+  legalShotTargets(state, player).forEach((target) => {
+    const shot = evaluateShot(state, player, target)
+    options.push({
+      action: { type: 'shoot', playerId, target },
+      label: shot.outcome === 'goal' ? 'Rematar · ¡GOL!' : `Rematar (${shot.goalkeeper?.name ?? 'Arquero'} tapa)`,
+      hint: shot.reason,
+      meta: { outcome: shot.outcome, reason: shot.reason },
+    })
+  })
   return options
+}
+
+export function getPlayerSituation(state: GameState, playerId: string): string {
+  const player = getPlayer(state, playerId)
+  if (!player) return ''
+  const hasBall = samePosition(player.pos, state.ball) && player.team === state.possession
+  const carrier = getBallCarrier(state)
+  if (hasBall) {
+    const shots = legalShotTargets(state, player).map((t) => evaluateShot(state, player, t))
+    if (shots.some((s) => s.outcome === 'goal')) {
+      return '¡Tenés oportunidad de GOL! Elegí el palo abierto en verde para marcar.'
+    }
+    if (isInAttackZone(player.team, player.pos)) {
+      return isInBox(player.team, player.pos)
+        ? 'Estás mano a mano en el área: rematá a un palo donde no esté el arquero.'
+        : 'Estás en zona de ataque. Entrá al área (últimas 2 filas) o pasá adentro para dejar sin ángulo al arquero.'
+    }
+    return 'Tenés la pelota: conducí 1 casilla, pasá en línea limpia o gambeteá en L si te marcan.'
+  }
+  if (carrier && carrier.team !== player.team && distance(player.pos, carrier.pos) === 1) {
+    const canTackle = legalTackleTargets(state, player.id).length > 0
+    if (canTackle) return 'Podés presionar ahora para recuperar la pelota.'
+    if (player.id === state.lastTackleTargetId) return 'Acabás de perder la pelota: debe presionar otro compañero o reposicionate.'
+    return 'Estás junto al portador, pero tiene apoyo. Acercá un compañero para poder presionar.'
+  }
+  if (player.role === 'arquero') return 'Cubrí la columna frente al atacante para cerrar el remate.'
+  return 'Movete para abrir líneas de pase, entrar al área o cerrar espacios.'
 }
 
 export function getLegalActions(state: GameState, team = state.turn): Action[] {
@@ -263,19 +411,40 @@ export function applyAction(state: GameState, action: Action): GameState {
   if (error) return { ...state, lastEvent: error }
   const player = getPlayer(state, action.playerId)!
   let next: GameState = structuredClone(state)
+  if (action.type !== 'tackle') next.lastTackleTargetId = undefined
   let event = ''
   let scoredGoal = false
+  const turnNum = state.actionCount + 1
+  const newEntries: NarrativeEntry[] = []
 
   if (action.type === 'move') {
+    const carrying = samePosition(state.ball, player.pos) && player.team === state.possession
     playerById(next, player.id).pos = action.to
-    if (samePosition(state.ball, player.pos) && player.team === state.possession) next.ball = action.to
-    event = `${player.name} se mueve ${formatPosition(action.to)}.`
+    if (carrying) next.ball = action.to
+    next.lastPlay = { team: player.team, type: 'move', from: player.pos, to: action.to }
+    if (carrying) {
+      event = `${player.name} conduce hasta ${formatPosition(action.to)}.`
+      if (isInBox(player.team, action.to)) {
+        newEntries.push({ turn: turnNum, kind: 'match', text: `${player.name} se mete al área con la pelota en ${formatPosition(action.to)}.`, highlight: true })
+        newEntries.push({ turn: turnNum, kind: 'tactic', text: `${teamLabel(player.team)} queda mano a mano: tiene remate abierto a los palos libres.` })
+      } else {
+        newEntries.push({ turn: turnNum, kind: 'match', text: event })
+      }
+    } else {
+      event = `${player.name} se mueve a ${formatPosition(action.to)}.`
+      newEntries.push({ turn: turnNum, kind: 'match', text: event })
+    }
   }
   if (action.type === 'dribble') {
     playerById(next, player.id).pos = action.to
     next.ball = action.to
     next.possession = player.team
+    next.lastPlay = { team: player.team, type: 'dribble', from: player.pos, to: action.to }
     event = `${player.name} gambetea y sale por ${formatPosition(action.to)}.`
+    newEntries.push({ turn: turnNum, kind: 'match', text: event, highlight: isInBox(player.team, action.to) })
+    if (isInBox(player.team, action.to)) {
+      newEntries.push({ turn: turnNum, kind: 'tactic', text: `¡Quiebre en el área! ${player.name} dejó atrás la marca y tiene ángulo de gol.` })
+    }
   }
   if (action.type === 'pass') {
     const receiver = next.players.find((candidate) => candidate.team === player.team && samePosition(candidate.pos, action.to))!
@@ -283,38 +452,57 @@ export function applyAction(state: GameState, action: Action): GameState {
     if (blocked) {
       next.ball = blocked.pos
       next.possession = blocked.team
+      next.lastPlay = { team: player.team, type: 'pass', from: player.pos, to: blocked.pos, intercepted: true }
       event = `¡Pase cortado! ${blocked.name} anticipa la pelota.`
+      newEntries.push({ turn: turnNum, kind: 'match', text: event, highlight: true })
+      newEntries.push({ turn: turnNum, kind: 'tactic', text: `${teamLabel(blocked.team)} leyó la línea de pase y recuperó la posesión.` })
     } else {
       next.ball = receiver.pos
       next.possession = receiver.team
+      next.lastPlay = { team: player.team, type: 'pass', from: player.pos, to: receiver.pos }
       event = `${player.name} encuentra a ${receiver.name}: pase limpio.`
+      newEntries.push({ turn: turnNum, kind: 'match', text: event, highlight: isInBox(receiver.team, receiver.pos) })
+      if (isInBox(receiver.team, receiver.pos)) {
+        newEntries.push({ turn: turnNum, kind: 'tactic', text: `${receiver.name} recibe dentro del área en ${formatPosition(receiver.pos)}: ¡peligro de gol!` })
+      }
     }
   }
   if (action.type === 'tackle') {
     const target = next.players.find((candidate) => candidate.id === action.targetId)!
-    next.ball = playerById(next, player.id).pos
+    const challengerPos = playerById(next, player.id).pos
+    next.ball = challengerPos
     next.possession = player.team
+    next.lastTackleTargetId = target.id
+    next.lastPlay = { team: player.team, type: 'tackle', from: player.pos, to: target.pos }
     event = `${player.name} recupera con una presión justa.`
+    newEntries.push({ turn: turnNum, kind: 'match', text: event, highlight: true })
     target.pos = { ...target.pos }
   }
   if (action.type === 'shoot') {
+    const shot = evaluateShot(state, player, action.target)
     const goalkeeper = next.players.find((candidate) => candidate.team !== player.team && candidate.role === 'arquero')!
-    const blocked = distance(goalkeeper.pos, action.target) <= 1
-    if (blocked) {
+    if (shot.outcome === 'saved') {
       next.ball = goalkeeper.pos
       next.possession = goalkeeper.team
+      next.lastPlay = { team: player.team, type: 'shoot', from: player.pos, to: action.target, outcome: 'saved' }
       event = `${goalkeeper.name} tapa el remate. ¡Qué atajada!`
+      newEntries.push({ turn: turnNum, kind: 'match', text: event, highlight: true })
+      newEntries.push({ turn: turnNum, kind: 'tactic', text: shot.reason })
     } else {
       next.scores[player.team] += 1
       scoredGoal = true
+      next.lastPlay = { team: player.team, type: 'shoot', from: player.pos, to: action.target, outcome: 'goal' }
       event = `¡Gol de ${player.name}! ${next.scores[player.team]} para ${teamLabel(player.team)}.`
+      newEntries.push({ turn: turnNum, kind: 'match', text: `¡GOOOL de ${player.name} (${teamLabel(player.team)})! Marcador: ${next.scores.azul} - ${next.scores.rojo}.`, highlight: true })
       if (next.scores[player.team] >= GOALS_TO_WIN) {
         next.status = 'finished'
         next.winner = player.team
+        newEntries.push({ turn: turnNum, kind: 'match', text: `¡Final del partido! ${teamLabel(player.team)} gana ${next.scores.azul} a ${next.scores.rojo}.`, highlight: true })
       } else if (next.actionCount + 1 >= MAX_ACTIONS) {
         finishByScore(next)
       } else {
         resetAfterGoal(next, otherTeam(player.team))
+        newEntries.push({ turn: turnNum, kind: 'tactic', text: `Saca ${teamLabel(otherTeam(player.team))} desde su enganche.` })
       }
     }
   }
@@ -328,6 +516,7 @@ export function applyAction(state: GameState, action: Action): GameState {
   if (next.status === 'playing' && getLegalActions(next).length === 0) finishByScore(next)
   next.lastEvent = event
   next.history = [event, ...state.history].slice(0, 8)
+  next.narrative = [...newEntries.reverse(), ...(state.narrative ?? [])].slice(0, 14)
   return next
 }
 

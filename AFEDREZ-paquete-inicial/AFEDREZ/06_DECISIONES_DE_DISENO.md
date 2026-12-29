@@ -14,6 +14,7 @@
 10. **Bloqueo explícito de partidas:** si después de una acción el equipo al que le toca no tiene jugadas legales, el partido termina por el marcador actual en vez de dejar una pantalla sin salida.
 11. **Feedback de estado visible:** el último evento se muestra sobre la cancha, además del historial, para que un pase cortado, una atajada o una invalidación no parezcan una falta de respuesta.
 12. **Gambeta contextual:** el portador puede quebrar una marca cercana con un movimiento en L si hay una ruta libre y no existe doble cobertura en la salida. Es una herramienta de recuperación, no un salto gratuito.
+13. **Anti-bucle de presión:** quien pierde la pelota no puede recuperarla de inmediato en el turno siguiente. Esto conserva la posibilidad de contra-presionar sin convertir una igualdad posicional en una repetición infinita.
 
 ## Riesgos abiertos
 

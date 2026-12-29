@@ -85,6 +85,7 @@ describe('motor determinista de AFEDREZ', () => {
     const next = applyAction(state, { type: 'tackle', playerId: defender.id, targetId: carrier.id })
     expect(next.possession).toBe('azul')
     expect(getBallCarrier(next)?.id).toBe(defender.id)
+    expect(legalTackleTargets(next, carrier.id)).toHaveLength(0)
   })
 
   it('ataja si el arquero está cerca del objetivo y convierte si no', () => {

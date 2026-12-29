@@ -1,23 +1,62 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
-import { chooseAiAction, playAiTurn } from './game/ai'
-import { applyAction, createInitialState, getActionOptions, getBallCarrier, getPlayerAt, isGoalCell, legalMoveTargets, legalPassTargets, legalTackleTargets } from './game/engine'
+import { useCallback, useEffect, useRef, useState } from 'react'
+import { playAiTurn } from './game/ai'
+import {
+  applyAction,
+  createInitialState,
+  evaluateShot,
+  getActionOptions,
+  getBallCarrier,
+  getPlayerAt,
+  getPlayerSituation,
+  isGoalCell,
+  isInAttackZone,
+  isInBox,
+  legalShotTargets,
+} from './game/engine'
 import { createGuestSession, createHostSession, type OnlineMessage, type OnlineSession } from './game/online'
-import { BOARD_HEIGHT, BOARD_WIDTH, ROLE_LABEL, ROLE_SHORT, type Action, type GameMode, type GameState, type Player, type Position, type Team, otherTeam, samePosition } from './game/types'
+import { createTutorialState, TUTORIAL_STEPS } from './game/tutorial'
+import {
+  BOARD_HEIGHT,
+  BOARD_WIDTH,
+  MAX_ACTIONS,
+  ROLE_LABEL,
+  ROLE_SHORT,
+  type Action,
+  type ActionOption,
+  type AiDifficulty,
+  type GameMode,
+  type GameState,
+  type NarrativeEntry,
+  type Player,
+  type Position,
+  type Team,
+  samePosition,
+} from './game/types'
 import './styles.css'
 
 type Screen = 'menu' | 'online-lobby' | 'game'
 
 const BASE_URL = `${window.location.origin}${import.meta.env.BASE_URL}`
 
+const DIFFICULTY_INFO: Record<AiDifficulty, { label: string; desc: string }> = {
+  principiante: { label: 'Principiante', desc: 'Acompaña y te explica jugadas.' },
+  normal: { label: 'Normal', desc: 'Busca el área, pasa y defiende.' },
+  desafiante: { label: 'Desafiante', desc: 'Anticipa jugadas y cierra espacios.' },
+}
+
 function App() {
   const [screen, setScreen] = useState<Screen>('menu')
   const [mode, setMode] = useState<GameMode>('local')
+  const [difficulty, setDifficulty] = useState<AiDifficulty>('normal')
+  const [tutorialActive, setTutorialActive] = useState(false)
+  const [tutorialStep, setTutorialStep] = useState(0)
   const [state, setState] = useState<GameState>(createInitialState)
   const [selectedId, setSelectedId] = useState<string>()
-  const [pendingOptions, setPendingOptions] = useState<Action[]>([])
+  const [pendingOptions, setPendingOptions] = useState<ActionOption[]>([])
   const [onlineStatus, setOnlineStatus] = useState('Preparando la conexión…')
   const [inviteLink, setInviteLink] = useState('')
   const [showHowTo, setShowHowTo] = useState(false)
+  const [goalBanner, setGoalBanner] = useState<{ team: Team; text: string } | undefined>(undefined)
   const sessionRef = useRef<OnlineSession | undefined>(undefined)
   const stateRef = useRef(state)
   const guestMode = mode === 'online' && new URLSearchParams(window.location.search).has('match')
@@ -27,23 +66,34 @@ function App() {
     stateRef.current = state
   }, [state])
 
+  useEffect(() => {
+    if (state.lastPlay?.outcome === 'goal') {
+      setGoalBanner({ team: state.lastPlay.team, text: state.lastEvent })
+      const timer = window.setTimeout(() => setGoalBanner(undefined), 2400)
+      return () => window.clearTimeout(timer)
+    }
+  }, [state.actionCount, state.lastPlay, state.lastEvent])
+
   const sendOnlineState = useCallback((next: GameState) => {
     const connection = sessionRef.current?.connection
     if (connection?.open) connection.send({ type: 'state', state: next })
   }, [])
 
-  const handleOnlineMessage = useCallback((message: OnlineMessage) => {
-    if (message.type === 'state' && !sessionRef.current?.isHost) setState(message.state)
-    if (message.type === 'hello' && !sessionRef.current?.isHost) setState(message.hostState)
-    if (message.type === 'action' && sessionRef.current?.isHost) {
-      setState((current) => {
-        const next = applyAction(current, message.action)
-        sendOnlineState(next)
-        return next
-      })
-    }
-    if (message.type === 'error') setOnlineStatus(message.message)
-  }, [sendOnlineState])
+  const handleOnlineMessage = useCallback(
+    (message: OnlineMessage) => {
+      if (message.type === 'state' && !sessionRef.current?.isHost) setState(message.state)
+      if (message.type === 'hello' && !sessionRef.current?.isHost) setState(message.hostState)
+      if (message.type === 'action' && sessionRef.current?.isHost) {
+        setState((current) => {
+          const next = applyAction(current, message.action)
+          sendOnlineState(next)
+          return next
+        })
+      }
+      if (message.type === 'error') setOnlineStatus(message.message)
+    },
+    [sendOnlineState],
+  )
 
   const closeSession = useCallback(() => {
     sessionRef.current?.close()
@@ -63,13 +113,17 @@ function App() {
   useEffect(() => () => closeSession(), [closeSession])
 
   useEffect(() => {
-    if (screen !== 'game' || mode !== 'ia' || state.status !== 'playing' || state.turn !== 'rojo') return
-    const timer = window.setTimeout(() => setState((current) => playAiTurn(current, 'rojo')), 480)
+    if (screen !== 'game' || mode !== 'ia' || tutorialActive || state.status !== 'playing' || state.turn !== 'rojo') return
+    const timer = window.setTimeout(() => setState((current) => playAiTurn(current, 'rojo', difficulty)), 460)
     return () => window.clearTimeout(timer)
-  }, [mode, screen, state])
+  }, [difficulty, mode, screen, state, tutorialActive])
 
-  const startGame = (nextMode: GameMode) => {
+  const startGame = (nextMode: GameMode, nextDifficulty?: AiDifficulty) => {
     closeSession()
+    setTutorialActive(false)
+    setTutorialStep(0)
+    setGoalBanner(undefined)
+    if (nextDifficulty) setDifficulty(nextDifficulty)
     setMode(nextMode)
     setState(createInitialState())
     setSelectedId(undefined)
@@ -77,17 +131,36 @@ function App() {
     setScreen('game')
   }
 
+  const startTutorial = () => {
+    closeSession()
+    setMode('ia')
+    setTutorialActive(true)
+    setTutorialStep(0)
+    setGoalBanner(undefined)
+    const tutState = createTutorialState()
+    setState(tutState)
+    setSelectedId('azul-enganche-5')
+    setPendingOptions([])
+    setScreen('game')
+  }
+
   const startOnlineHost = () => {
     closeSession()
+    setTutorialActive(false)
     const initial = createInitialState()
     setMode('online')
     setState(initial)
     setScreen('online-lobby')
     setOnlineStatus('Creando una sala segura…')
-    const session = createHostSession(() => stateRef.current, (id) => {
-      setInviteLink(`${BASE_URL}?match=${encodeURIComponent(id)}`)
-      setOnlineStatus('Sala lista. Compartí el enlace y esperá a tu rival.')
-    }, handleOnlineMessage, setOnlineStatus)
+    const session = createHostSession(
+      () => stateRef.current,
+      (id) => {
+        setInviteLink(`${BASE_URL}?match=${encodeURIComponent(id)}`)
+        setOnlineStatus('Sala lista. Compartí el enlace y esperá a tu rival.')
+      },
+      handleOnlineMessage,
+      setOnlineStatus,
+    )
     sessionRef.current = session
   }
 
@@ -97,6 +170,35 @@ function App() {
   }
 
   const chooseAction = (action: Action) => {
+    if (tutorialActive) {
+      const currentStep = TUTORIAL_STEPS[tutorialStep]
+      const next = applyAction(state, action)
+      if (action.type === 'shoot' && next.scores.azul > state.scores.azul) {
+        setState(next)
+        setTutorialStep(TUTORIAL_STEPS.length)
+        setSelectedId(undefined)
+        setPendingOptions([])
+        return
+      }
+      if (currentStep && action.type === currentStep.expectedType) {
+        // Keep turn on azul during guided tutorial so user executes the 3-step combo smoothly
+        const guidedNext: GameState = {
+          ...next,
+          turn: 'azul',
+          possession: 'azul',
+        }
+        setState(guidedNext)
+        const nextStepIdx = Math.min(tutorialStep + 1, TUTORIAL_STEPS.length - 1)
+        setTutorialStep(nextStepIdx)
+        const carrier = getBallCarrier(guidedNext)
+        setSelectedId(carrier?.id)
+        setPendingOptions([])
+        return
+      }
+      setState({ ...state, lastEvent: `En este paso: ${currentStep?.instruction ?? 'seguí la guía.'}` })
+      return
+    }
+
     if (mode === 'online') {
       if (sessionRef.current?.isHost) {
         setState((current) => {
@@ -115,7 +217,14 @@ function App() {
   }
 
   const selectPlayer = (player: Player) => {
-    if (state.status !== 'playing' || player.team !== state.turn || (mode !== 'local' && player.team !== localTeam) || (mode === 'ia' && state.turn === 'rojo')) return
+    if (
+      state.status !== 'playing' ||
+      player.team !== state.turn ||
+      (mode !== 'local' && player.team !== localTeam) ||
+      (mode === 'ia' && state.turn === 'rojo')
+    ) {
+      return
+    }
     setSelectedId(player.id)
     setPendingOptions([])
   }
@@ -123,11 +232,15 @@ function App() {
   const handleCellClick = (pos: Position) => {
     const selected = selectedId && state.players.find((player) => player.id === selectedId)
     if (selected && selected.team === state.turn) {
-      const matching = getActionOptions(state, selected.id).map((option) => option.action).filter((action) => {
-        if (action.type === 'tackle') return getPlayer(state, action.targetId)?.pos && samePosition(getPlayer(state, action.targetId)!.pos, pos)
+      const matching = getActionOptions(state, selected.id).filter((option) => {
+        const action = option.action
+        if (action.type === 'tackle') {
+          const targetPos = getPlayer(state, action.targetId)?.pos
+          return Boolean(targetPos && samePosition(targetPos, pos))
+        }
         return 'to' in action ? samePosition(action.to, pos) : samePosition(action.target, pos)
       })
-      if (matching.length === 1) return chooseAction(matching[0])
+      if (matching.length === 1) return chooseAction(matching[0].action)
       if (matching.length > 1) return setPendingOptions(matching)
     }
     const player = getPlayerAt(state, pos)
@@ -135,6 +248,14 @@ function App() {
   }
 
   const resetGame = () => {
+    setGoalBanner(undefined)
+    if (tutorialActive) {
+      setTutorialStep(0)
+      setState(createTutorialState())
+      setSelectedId('azul-enganche-5')
+      setPendingOptions([])
+      return
+    }
     const fresh = createInitialState()
     if (mode === 'online' && !sessionRef.current?.isHost) return
     setState(fresh)
@@ -143,84 +264,756 @@ function App() {
     if (mode === 'online') sendOnlineState(fresh)
   }
 
-  if (screen === 'menu') return <Menu onStart={startGame} onInvite={startOnlineHost} onHowTo={() => setShowHowTo(true)} showHowTo={showHowTo} closeHowTo={() => setShowHowTo(false)} />
-  if (screen === 'online-lobby') return <OnlineLobby link={inviteLink} status={onlineStatus} connected={Boolean(sessionRef.current?.connection?.open)} onCopy={() => copyText(inviteLink)} onEnter={enterOnlineGame} onBack={() => { closeSession(); setScreen('menu') }} />
+  if (screen === 'menu') {
+    return (
+      <Menu
+        difficulty={difficulty}
+        onChangeDifficulty={setDifficulty}
+        onStart={(m) => startGame(m, difficulty)}
+        onStartTutorial={startTutorial}
+        onInvite={startOnlineHost}
+        onHowTo={() => setShowHowTo(true)}
+        showHowTo={showHowTo}
+        closeHowTo={() => setShowHowTo(false)}
+      />
+    )
+  }
+  if (screen === 'online-lobby') {
+    return (
+      <OnlineLobby
+        link={inviteLink}
+        status={onlineStatus}
+        connected={Boolean(sessionRef.current?.connection?.open)}
+        onCopy={() => copyText(inviteLink)}
+        onEnter={enterOnlineGame}
+        onBack={() => {
+          closeSession()
+          setScreen('menu')
+        }}
+      />
+    )
+  }
 
-  const winnerLabel = state.winner === 'draw' ? 'Empate con olor a clásico' : state.winner ? `${state.winner === 'azul' ? 'Barrio Sur' : 'Barrio Norte'} se queda con el partido` : ''
-  return <GameScreen
-    state={state}
-    mode={mode}
-    localTeam={localTeam}
-    selectedId={selectedId}
-    pendingOptions={pendingOptions}
-    winnerLabel={winnerLabel}
-    onlineStatus={onlineStatus}
-    onCellClick={handleCellClick}
-    onSelectPlayer={selectPlayer}
-    onChooseAction={chooseAction}
-    onReset={resetGame}
-    onExit={() => { closeSession(); setScreen('menu'); window.history.replaceState({}, '', BASE_URL) }}
-    onClearSelection={() => { setSelectedId(undefined); setPendingOptions([]) }}
-    onHowTo={() => setShowHowTo(true)}
-  />
+  const winnerLabel =
+    state.winner === 'draw'
+      ? 'Empate con olor a clásico'
+      : state.winner
+        ? `${state.winner === 'azul' ? 'Barrio Sur' : 'Barrio Norte'} se queda con el partido`
+        : ''
+
+  return (
+    <>
+      <GameScreen
+        state={state}
+        mode={mode}
+        difficulty={difficulty}
+        tutorialActive={tutorialActive}
+        tutorialStep={tutorialStep}
+        localTeam={localTeam}
+        selectedId={selectedId}
+        pendingOptions={pendingOptions}
+        winnerLabel={winnerLabel}
+        onlineStatus={onlineStatus}
+        goalBanner={goalBanner}
+        onDismissGoalBanner={() => setGoalBanner(undefined)}
+        onCellClick={handleCellClick}
+        onSelectPlayer={selectPlayer}
+        onChooseAction={chooseAction}
+        onReset={resetGame}
+        onFinishTutorial={() => startGame('ia', difficulty)}
+        onExit={() => {
+          closeSession()
+          setTutorialActive(false)
+          setScreen('menu')
+          window.history.replaceState({}, '', BASE_URL)
+        }}
+        onClearSelection={() => {
+          setSelectedId(undefined)
+          setPendingOptions([])
+        }}
+        onHowTo={() => setShowHowTo(true)}
+      />
+      {showHowTo && <HowTo onClose={() => setShowHowTo(false)} onStartTutorial={() => { setShowHowTo(false); startTutorial() }} />}
+    </>
+  )
 }
 
-function Menu({ onStart, onInvite, onHowTo, showHowTo, closeHowTo }: { onStart: (mode: GameMode) => void; onInvite: () => void; onHowTo: () => void; showHowTo: boolean; closeHowTo: () => void }) {
-  return <main className="menu-shell">
-    <div className="menu-hero">
-      <div className="brand-mark"><span>AF</span><span>EDREZ</span></div>
-      <p className="eyebrow">POTRERO 7 · ESTRATEGIA POR TURNOS</p>
-      <h1>El fútbol se juega<br /><em>casillero por casillero.</em></h1>
-      <p className="hero-copy">Abrí la cancha, encontrá el pase y definí con cabeza. Una mezcla de fútbol argentino y lectura ajedrecística, sin dados.</p>
-    </div>
-    <section className="mode-grid" aria-label="Elegir modo de juego">
-      <ModeCard tone="sun" icon="01" title="Contra la IA" text="Entrená tu lectura del espacio contra una rival que busca el pase y el arco." onClick={() => onStart('ia')} />
-      <ModeCard tone="sky" icon="02" title="Dos jugadores" text="Turnos alternados en el mismo dispositivo. Ideal para una revancha rápida." onClick={() => onStart('local')} />
-      <ModeCard tone="brick" icon="03" title="Invitar a un amigo" text="Creá una sala y compartí un enlace. Cada uno juega desde su navegador." onClick={onInvite} />
-    </section>
-    <div className="menu-footer"><button className="text-button" onClick={onHowTo}>¿Cómo se juega?</button><span>sin registro · partidas cortas · reglas claras</span></div>
-    {showHowTo && <HowTo onClose={closeHowTo} />}
-  </main>
+function Menu({
+  difficulty,
+  onChangeDifficulty,
+  onStart,
+  onStartTutorial,
+  onInvite,
+  onHowTo,
+  showHowTo,
+  closeHowTo,
+}: {
+  difficulty: AiDifficulty
+  onChangeDifficulty: (d: AiDifficulty) => void
+  onStart: (mode: GameMode) => void
+  onStartTutorial: () => void
+  onInvite: () => void
+  onHowTo: () => void
+  showHowTo: boolean
+  closeHowTo: () => void
+}) {
+  return (
+    <main className="menu-shell">
+      <div className="menu-hero">
+        <div className="brand-mark">
+          <span>AF</span>
+          <span>EDREZ</span>
+        </div>
+        <p className="eyebrow">POTRERO 7 · ESTRATEGIA POR TURNOS</p>
+        <h1>
+          El fútbol se juega
+          <br />
+          <em>casillero por casillero.</em>
+        </h1>
+        <p className="hero-copy">
+          Abrí la cancha, encontrá el pase y metete al área para definir al palo libre. Fútbol argentino y lectura táctica, sin dados ni azar.
+        </p>
+        <div className="hero-actions">
+          <button className="primary-button" onClick={onStartTutorial}>
+            Entrenar el Gol (1 min) <span>→</span>
+          </button>
+          <button className="secondary-button" onClick={onHowTo}>
+            Reglas rápidas
+          </button>
+        </div>
+      </div>
+      <section className="mode-grid" aria-label="Elegir modo de juego">
+        <div className="mode-card sun">
+          <div className="mode-card-top">
+            <span className="card-icon">01</span>
+            <div className="difficulty-pills" role="group" aria-label="Dificultad de la IA">
+              {(['principiante', 'normal', 'desafiante'] as AiDifficulty[]).map((d) => (
+                <button
+                  key={d}
+                  type="button"
+                  className={`diff-pill ${difficulty === d ? 'active' : ''}`}
+                  onClick={() => onChangeDifficulty(d)}
+                >
+                  {DIFFICULTY_INFO[d].label}
+                </button>
+              ))}
+            </div>
+          </div>
+          <span className="mode-card-body">
+            <strong>Contra la IA ({DIFFICULTY_INFO[difficulty].label})</strong>
+            <small>{DIFFICULTY_INFO[difficulty].desc}</small>
+          </span>
+          <button type="button" className="card-play-btn" onClick={() => onStart('ia')}>
+            Jugar partido <span>→</span>
+          </button>
+        </div>
+        <button className="mode-card sky" onClick={() => onStart('local')}>
+          <span className="card-icon">02</span>
+          <span>
+            <strong>Dos jugadores</strong>
+            <small>Turnos alternados en el mismo dispositivo. Ideal para una revancha rápida.</small>
+          </span>
+          <span className="card-arrow">→</span>
+        </button>
+        <button className="mode-card brick" onClick={onInvite}>
+          <span className="card-icon">03</span>
+          <span>
+            <strong>Invitar a un amigo</strong>
+            <small>Creá una sala y compartí un enlace. Cada uno juega desde su navegador.</small>
+          </span>
+          <span className="card-arrow">→</span>
+        </button>
+      </section>
+      <div className="menu-footer">
+        <button className="text-button" onClick={onHowTo}>
+          ¿Cómo se juega?
+        </button>
+        <span>sin registro · partidas cortas · 100% táctico</span>
+      </div>
+      {showHowTo && (
+        <HowTo
+          onClose={closeHowTo}
+          onStartTutorial={() => {
+            closeHowTo()
+            onStartTutorial()
+          }}
+        />
+      )}
+    </main>
+  )
 }
 
-function ModeCard({ tone, icon, title, text, onClick }: { tone: string; icon: string; title: string; text: string; onClick: () => void }) {
-  return <button className={`mode-card ${tone}`} onClick={onClick}><span className="card-icon">{icon}</span><span><strong>{title}</strong><small>{text}</small></span><span className="card-arrow">→</span></button>
+function OnlineLobby({
+  link,
+  status,
+  connected,
+  onCopy,
+  onEnter,
+  onBack,
+}: {
+  link: string
+  status: string
+  connected: boolean
+  onCopy: () => void
+  onEnter: () => void
+  onBack: () => void
+}) {
+  return (
+    <main className="lobby-shell">
+      <button className="back-button" onClick={onBack}>
+        ← Volver al menú
+      </button>
+      <div className="lobby-card">
+        <div className="brand-mark small">
+          <span>AF</span>
+          <span>EDREZ</span>
+        </div>
+        <p className="eyebrow">PARTIDA ONLINE</p>
+        <h1>Armá el potrero</h1>
+        <p className="lobby-status">
+          <span className={`status-dot ${connected ? 'live' : ''}`} />
+          {status}
+        </p>
+        {link && (
+          <div className="share-box">
+            <input readOnly value={link} aria-label="Enlace de invitación" />
+            <button onClick={onCopy}>{connected ? 'Copiar enlace' : 'Copiar'}</button>
+          </div>
+        )}
+        {connected && (
+          <button className="primary-button" onClick={onEnter}>
+            Entrar a la cancha <span>→</span>
+          </button>
+        )}
+        <p className="muted">Tu rival no necesita cuenta ni instalar nada. El anfitrión juega con las camisetas azules.</p>
+      </div>
+    </main>
+  )
 }
 
-function OnlineLobby({ link, status, connected, onCopy, onEnter, onBack }: { link: string; status: string; connected: boolean; onCopy: () => void; onEnter: () => void; onBack: () => void }) {
-  return <main className="lobby-shell"><button className="back-button" onClick={onBack}>← Volver al menú</button><div className="lobby-card"><div className="brand-mark small"><span>AF</span><span>EDREZ</span></div><p className="eyebrow">PARTIDA ONLINE</p><h1>Armá el potrero</h1><p className="lobby-status"><span className={`status-dot ${connected ? 'live' : ''}`} />{status}</p>{link && <div className="share-box"><input readOnly value={link} aria-label="Enlace de invitación" /><button onClick={onCopy}>{connected ? 'Copiar enlace' : 'Copiar'}</button></div>}{connected && <button className="primary-button" onClick={onEnter}>Entrar a la cancha <span>→</span></button>}<p className="muted">Tu rival no necesita cuenta ni instalar nada. El anfitrión juega con las camisetas azules.</p></div></main>
-}
-
-function GameScreen({ state, mode, localTeam, selectedId, pendingOptions, winnerLabel, onlineStatus, onCellClick, onSelectPlayer, onChooseAction, onReset, onExit, onClearSelection, onHowTo }: { state: GameState; mode: GameMode; localTeam: Team; selectedId?: string; pendingOptions: Action[]; winnerLabel: string; onlineStatus: string; onCellClick: (pos: Position) => void; onSelectPlayer: (player: Player) => void; onChooseAction: (action: Action) => void; onReset: () => void; onExit: () => void; onClearSelection: () => void; onHowTo: () => void }) {
+function GameScreen({
+  state,
+  mode,
+  difficulty,
+  tutorialActive,
+  tutorialStep,
+  localTeam,
+  selectedId,
+  pendingOptions,
+  winnerLabel,
+  onlineStatus,
+  goalBanner,
+  onDismissGoalBanner,
+  onCellClick,
+  onSelectPlayer,
+  onChooseAction,
+  onReset,
+  onFinishTutorial,
+  onExit,
+  onClearSelection,
+  onHowTo,
+}: {
+  state: GameState
+  mode: GameMode
+  difficulty: AiDifficulty
+  tutorialActive: boolean
+  tutorialStep: number
+  localTeam: Team
+  selectedId?: string
+  pendingOptions: ActionOption[]
+  winnerLabel: string
+  onlineStatus: string
+  goalBanner?: { team: Team; text: string }
+  onDismissGoalBanner: () => void
+  onCellClick: (pos: Position) => void
+  onSelectPlayer: (player: Player) => void
+  onChooseAction: (action: Action) => void
+  onReset: () => void
+  onFinishTutorial: () => void
+  onExit: () => void
+  onClearSelection: () => void
+  onHowTo: () => void
+}) {
   const isMyTurn = (mode === 'local' || state.turn === localTeam) && state.status === 'playing'
   const selected = selectedId ? state.players.find((player) => player.id === selectedId) : undefined
   const options = selected ? getActionOptions(state, selected.id) : []
   const carrier = getBallCarrier(state)
-  const turnLabel = state.status === 'finished' ? winnerLabel : isMyTurn ? 'Tu turno' : mode === 'ia' && state.turn === 'rojo' ? 'La IA está pensando…' : `Juega ${state.turn === 'azul' ? 'Barrio Sur' : 'Barrio Norte'}`
-  return <main className="game-shell">
-    <header className="game-header"><button className="back-button" onClick={onExit}>← Menú</button><div className="game-title"><span className="eyebrow">POTRERO 7</span><strong>AFEDREZ</strong></div><div className="header-actions"><button className="icon-button" onClick={onHowTo} aria-label="Cómo jugar">?</button><button className="icon-button" onClick={onReset} aria-label="Reiniciar">↻</button></div></header>
-    <section className="scoreboard"><Score team="azul" score={state.scores.azul} active={state.turn === 'azul'} /><div className="score-center"><span className={`turn-pill ${state.status === 'finished' ? 'finished' : isMyTurn ? 'mine' : ''}`}>{turnLabel}</span><span className="action-count">Jugada {state.actionCount + 1} / 60</span></div><Score team="rojo" score={state.scores.rojo} active={state.turn === 'rojo'} /></section>
-    <div className="match-status" aria-live="polite">{state.lastEvent}</div><div className="game-layout"><section className="pitch-wrap"><Pitch state={state} selectedId={selectedId} options={options.map((option) => option.action)} carrier={carrier} onCellClick={onCellClick} onSelectPlayer={onSelectPlayer} /><div className="pitch-tip"><span className="ball-mini" /> {carrier ? `${carrier.name} tiene la pelota` : 'Pelota suelta'} <span className="tip-divider">·</span> {isMyTurn ? 'Elegí un jugador para jugar' : mode === 'online' ? onlineStatus : 'Esperá el turno rival'}</div></section><aside className="side-panel"><div className="panel-section"><div className="section-kicker">JUGADOR SELECCIONADO</div>{selected ? <div className="selected-player"><PlayerBadge player={selected} /><div><strong>{selected.name}</strong><span>{ROLE_LABEL[selected.role]}</span></div><button className="clear-button" onClick={onClearSelection} aria-label="Limpiar selección">×</button></div> : <p className="empty-selection">Seleccioná un jugador de tu equipo para ver sus opciones.</p>}</div>{selected && <div className="panel-section action-section"><div className="section-kicker">ACCIONES DISPONIBLES</div>{options.length ? <div className="action-list">{options.map((option, index) => <button className="action-button" key={`${option.action.type}-${index}`} onClick={() => onChooseAction(option.action)}><span className={`action-icon ${option.action.type}`}>{actionIcon(option.action.type)}</span><span><strong>{option.label}</strong><small>{actionDestination(option.action)}</small></span><span className="arrow">→</span></button>)}</div> : <p className="empty-selection">No hay acciones legales desde ahí.</p>}</div>}{pendingOptions.length > 1 && <div className="choice-box"><strong>Elegí cómo usar esa casilla</strong>{pendingOptions.map((action, index) => <button key={index} onClick={() => onChooseAction(action)}>{actionLabel(action)}</button>)}</div>}<div className="panel-section history-section"><div className="section-kicker">ÚLTIMAS JUGADAS</div>{state.history.length ? <ol>{state.history.slice(0, 5).map((event, index) => <li key={`${event}-${index}`}><span>{String(state.history.length - index).padStart(2, '0')}</span>{event}</li>)}</ol> : <p className="empty-selection">El partido está por empezar.</p>}</div><div className="rules-note"><strong>La clave</strong><span>Un pase vale más que un movimiento aislado. Buscá apoyos y líneas limpias.</span></div></aside></div>{state.status === 'finished' && <GameOver state={state} winnerLabel={winnerLabel} onReset={onReset} onExit={onExit} />}{mode === 'online' && <div className="online-footnote"><span className="status-dot live" /> {onlineStatus}</div>}</main>
+  const myTeamGoalChance =
+    isMyTurn &&
+    carrier &&
+    carrier.team === state.turn &&
+    legalShotTargets(state, carrier).some((t) => evaluateShot(state, carrier, t).outcome === 'goal')
+
+  const situationText = selected
+    ? getPlayerSituation(state, selected.id)
+    : myTeamGoalChance
+      ? `¡${carrier.name} tiene el arco abierto! Seleccionalo para rematar de GOL.`
+      : isMyTurn
+        ? 'Seleccioná un jugador de tu equipo para ver sus movimientos, pases o remates.'
+        : mode === 'online'
+          ? onlineStatus
+          : 'Esperá el movimiento rival.'
+
+  const turnLabel =
+    state.status === 'finished'
+      ? winnerLabel
+      : tutorialActive
+        ? 'Práctica de Gol'
+        : isMyTurn
+          ? mode === 'local'
+            ? `Turno ${state.turn === 'azul' ? 'Barrio Sur' : 'Barrio Norte'}`
+            : 'Tu turno'
+          : mode === 'ia' && state.turn === 'rojo'
+            ? `IA (${DIFFICULTY_INFO[difficulty].label}) pensando…`
+            : `Juega ${state.turn === 'azul' ? 'Barrio Sur' : 'Barrio Norte'}`
+
+  const displayedAction = Math.min(state.actionCount + (state.status === 'playing' ? 1 : 0), MAX_ACTIONS)
+  const narrativeList: NarrativeEntry[] =
+    state.narrative && state.narrative.length
+      ? state.narrative
+      : state.history.map((text, idx) => ({ turn: Math.max(1, state.history.length - idx), kind: 'match' as const, text }))
+
+  const activeTutorial = tutorialActive && tutorialStep < TUTORIAL_STEPS.length ? TUTORIAL_STEPS[tutorialStep] : undefined
+  const tutorialDone = tutorialActive && tutorialStep >= TUTORIAL_STEPS.length
+
+  return (
+    <main className="game-shell">
+      <header className="game-header">
+        <button className="back-button" onClick={onExit}>
+          ← Menú
+        </button>
+        <div className="game-title">
+          <span className="eyebrow">
+            {tutorialActive ? 'ENTRENAMIENTO INTERACTIVO' : mode === 'ia' ? `VS IA · ${DIFFICULTY_INFO[difficulty].label.toUpperCase()}` : 'POTRERO 7'}
+          </span>
+          <strong>AFEDREZ</strong>
+        </div>
+        <div className="header-actions">
+          <button className="icon-button" onClick={onHowTo} aria-label="Cómo jugar">
+            ?
+          </button>
+          <button className="icon-button" onClick={onReset} aria-label="Reiniciar">
+            ↻
+          </button>
+        </div>
+      </header>
+
+      <section className="scoreboard">
+        <Score team="azul" score={state.scores.azul} active={state.turn === 'azul'} subtitle="Tu equipo · Ataca ↑" />
+        <div className="score-center">
+          <span className={`turn-pill ${state.status === 'finished' ? 'finished' : isMyTurn ? 'mine' : ''}`}>{turnLabel}</span>
+          <span className="action-count">
+            Jugada {displayedAction} / {MAX_ACTIONS} · A 3 goles
+          </span>
+        </div>
+        <Score team="rojo" score={state.scores.rojo} active={state.turn === 'rojo'} subtitle="Rival · Ataca ↓" />
+      </section>
+
+      {activeTutorial && (
+        <div className="tutorial-banner" role="status">
+          <div>
+            <strong>{activeTutorial.title}</strong>
+            <p>{activeTutorial.instruction}</p>
+            <small>{activeTutorial.hint}</small>
+          </div>
+          <span className="tutorial-progress">Paso {activeTutorial.step} / 3</span>
+        </div>
+      )}
+
+      {tutorialDone && (
+        <div className="tutorial-banner done" role="status">
+          <div>
+            <strong>¡GOLAZO! Ya sabés definir en AFEDREZ</strong>
+            <p>Entraste al área y elegiste el palo libre donde el arquero no llega. Ahora probalo en un partido real.</p>
+          </div>
+          <button className="primary-button" onClick={onFinishTutorial}>
+            Jugar contra la IA <span>→</span>
+          </button>
+        </div>
+      )}
+
+      <div className={`match-status ${myTeamGoalChance ? 'goal-alert' : ''}`} aria-live="polite">
+        {state.lastEvent}
+      </div>
+
+      <div className="game-layout">
+        <section className="pitch-wrap">
+          <div className="goal-banner-bar top">
+            <span>↓ ARCO RIVAL · BARRIO NORTE (D7–F7)</span>
+          </div>
+          <div className="pitch-frame">
+            <Pitch
+              state={state}
+              selectedId={selectedId}
+              options={options}
+              onCellClick={onCellClick}
+              onSelectPlayer={onSelectPlayer}
+            />
+            {goalBanner && (
+              <button type="button" className={`goal-overlay ${goalBanner.team}`} onClick={onDismissGoalBanner}>
+                <span className="goal-kicker">¡GOOOOL!</span>
+                <strong>{goalBanner.text}</strong>
+                <small>Tocá para continuar</small>
+              </button>
+            )}
+          </div>
+          <div className="goal-banner-bar bottom">
+            <span>↑ TU ARCO · BARRIO SUR (D1–F1)</span>
+          </div>
+          <div className={`pitch-tip ${myTeamGoalChance ? 'hot' : ''}`}>
+            <span className="ball-mini" />
+            <span>{carrier ? `${carrier.name} (${carrier.team === 'azul' ? 'Sur' : 'Norte'})` : 'Pelota suelta'}</span>
+            <span className="tip-divider">·</span>
+            <span>{situationText}</span>
+          </div>
+          <div className="pitch-legend" aria-label="Referencias del tablero">
+            <span><i className="leg-dot move" /> Mover / Conducir</span>
+            <span><i className="leg-dot pass" /> Pase limpio</span>
+            <span><i className="leg-dot dribble" /> Gambeta</span>
+            <span><i className="leg-dot tackle" /> Presión</span>
+            <span><i className="leg-dot goal" /> ¡GOL!</span>
+          </div>
+        </section>
+
+        <aside className="side-panel">
+          <div className="panel-section">
+            <div className="section-kicker">JUGADOR SELECCIONADO</div>
+            {selected ? (
+              <div className="selected-player">
+                <PlayerBadge player={selected} />
+                <div>
+                  <strong>{selected.name}</strong>
+                  <span>{ROLE_LABEL[selected.role]}</span>
+                </div>
+                <button className="clear-button" onClick={onClearSelection} aria-label="Limpiar selección">
+                  ×
+                </button>
+              </div>
+            ) : (
+              <p className="empty-selection">Seleccioná un jugador de tu equipo para ver sus opciones en la cancha.</p>
+            )}
+          </div>
+
+          {selected && (
+            <div className="panel-section action-section">
+              <div className="section-kicker">ACCIONES DISPONIBLES</div>
+              {options.length ? (
+                <div className="action-list">
+                  {options.map((option, index) => {
+                    const isGoalShot = option.meta?.outcome === 'goal'
+                    const isRisky = option.meta?.intercepted || option.meta?.outcome === 'saved'
+                    return (
+                      <button
+                        className={`action-button ${isGoalShot ? 'is-goal' : ''} ${isRisky ? 'is-risky' : ''}`}
+                        key={`${option.action.type}-${index}`}
+                        onClick={() => onChooseAction(option.action)}
+                      >
+                        <span className={`action-icon ${option.action.type} ${isGoalShot ? 'goal' : ''}`}>
+                          {actionIcon(option.action.type)}
+                        </span>
+                        <span>
+                          <strong>{option.label}</strong>
+                          <small>{option.hint ? `${actionDestination(option.action)} · ${option.hint}` : actionDestination(option.action)}</small>
+                        </span>
+                        <span className="arrow">→</span>
+                      </button>
+                    )
+                  })}
+                </div>
+              ) : (
+                <p className="empty-selection">No hay acciones legales desde ahí.</p>
+              )}
+            </div>
+          )}
+
+          {pendingOptions.length > 1 && (
+            <div className="choice-box">
+              <strong>Elegí cómo usar esa casilla</strong>
+              {pendingOptions.map((option, index) => (
+                <button key={index} onClick={() => onChooseAction(option.action)}>
+                  {option.label} {option.hint ? `(${option.hint})` : ''}
+                </button>
+              ))}
+            </div>
+          )}
+
+          <div className="panel-section history-section">
+            <div className="section-kicker">RELATO DEL PARTIDO</div>
+            {narrativeList.length ? (
+              <ol className="narrative-list">
+                {narrativeList.slice(0, 8).map((entry, index) => (
+                  <li key={`${entry.turn}-${entry.kind}-${index}`} className={`nar-${entry.kind} ${entry.highlight ? 'highlight' : ''}`}>
+                    <span className="nar-turn">{String(entry.turn).padStart(2, '0')}</span>
+                    <div className="nar-body">
+                      <span className={`nar-tag ${entry.kind}`}>
+                        {entry.kind === 'match' ? 'PARTIDO' : entry.kind === 'tactic' ? 'LECTURA' : 'IA / GUÍA'}
+                      </span>
+                      <p>{entry.text}</p>
+                    </div>
+                  </li>
+                ))}
+              </ol>
+            ) : (
+              <p className="empty-selection">El partido está por empezar.</p>
+            )}
+          </div>
+
+          <div className="rules-note">
+            <strong>Cómo hacer gol</strong>
+            <span>Entrá al área rival (últimas 2 filas) con pase, conducción o gambeta y rematá a un palo donde no esté el arquero.</span>
+          </div>
+        </aside>
+      </div>
+
+      {state.status === 'finished' && !tutorialActive && (
+        <GameOver state={state} winnerLabel={winnerLabel} onReset={onReset} onExit={onExit} />
+      )}
+      {mode === 'online' && (
+        <div className="online-footnote">
+          <span className="status-dot live" /> {onlineStatus}
+        </div>
+      )}
+    </main>
+  )
 }
 
-function Score({ team, score, active }: { team: Team; score: number; active: boolean }) { return <div className={`score-team ${team} ${active ? 'active' : ''}`}><span className="team-swatch" /><div><strong>{team === 'azul' ? 'Barrio Sur' : 'Barrio Norte'}</strong><small>{team === 'azul' ? 'azules' : 'rojos'}</small></div><b>{score}</b></div> }
-
-function Pitch({ state, selectedId, options, carrier, onCellClick, onSelectPlayer }: { state: GameState; selectedId?: string; options: Action[]; carrier?: Player; onCellClick: (pos: Position) => void; onSelectPlayer: (player: Player) => void }) {
-  const optionCells = options.flatMap((action) => action.type === 'tackle' ? [getPlayer(state, action.targetId)?.pos].filter(Boolean) as Position[] : 'to' in action ? [action.to] : [action.target])
-  return <div className="pitch" role="grid" aria-label="Cancha de AFEDREZ">{Array.from({ length: BOARD_HEIGHT }, (_, y) => Array.from({ length: BOARD_WIDTH }, (_, x) => { const pos = { x, y }; const player = getPlayerAt(state, pos); const highlighted = optionCells.some((candidate) => samePosition(candidate, pos)); const isBall = samePosition(state.ball, pos); const selected = player?.id === selectedId; return <button key={positionKey(pos)} className={`cell ${y % 2 ? 'stripe' : ''} ${isGoalCell(pos) ? 'goal-cell' : ''} ${highlighted ? 'highlighted' : ''} ${selected ? 'selected' : ''} ${isBall ? 'has-ball' : ''}`} onClick={() => { onCellClick(pos); if (player && !highlighted) onSelectPlayer(player) }} role="gridcell" aria-label={`${String.fromCharCode(65 + x)}${BOARD_HEIGHT - y}${player ? `, ${player.name}` : ''}`}>{isGoalCell(pos) && <span className="goal-line" />}{player && <PlayerPiece player={player} selected={selected} />}{isBall && <span className="ball">✦</span>}{highlighted && !player && <span className="target-dot" />}</button> }))}</div>
+function Score({ team, score, active, subtitle }: { team: Team; score: number; active: boolean; subtitle: string }) {
+  return (
+    <div className={`score-team ${team} ${active ? 'active' : ''}`}>
+      <span className="team-swatch" />
+      <div>
+        <strong>{team === 'azul' ? 'Barrio Sur' : 'Barrio Norte'}</strong>
+        <small>{subtitle}</small>
+      </div>
+      <b>{score}</b>
+    </div>
+  )
 }
 
-function PlayerPiece({ player, selected }: { player: Player; selected: boolean }) { return <span className={`player-piece ${player.team} role-${player.role} ${selected ? 'is-selected' : ''}`}><span className="jersey-pattern" /><strong>{ROLE_SHORT[player.role]}</strong><small>{player.name.replace('El ', '')}</small></span> }
-function PlayerBadge({ player }: { player: Player }) { return <span className={`player-badge ${player.team}`}><span>{ROLE_SHORT[player.role]}</span></span> }
+function Pitch({
+  state,
+  selectedId,
+  options,
+  onCellClick,
+  onSelectPlayer,
+}: {
+  state: GameState
+  selectedId?: string
+  options: ActionOption[]
+  onCellClick: (pos: Position) => void
+  onSelectPlayer: (player: Player) => void
+}) {
+  const getOptionForCell = (pos: Position): ActionOption | undefined => {
+    const matches = options.filter((opt) => {
+      const a = opt.action
+      if (a.type === 'tackle') {
+        const target = getPlayer(state, a.targetId)
+        return Boolean(target && samePosition(target.pos, pos))
+      }
+      return 'to' in a ? samePosition(a.to, pos) : samePosition(a.target, pos)
+    })
+    if (!matches.length) return undefined
+    // Prefer shoot-goal if multiple
+    return matches.find((m) => m.meta?.outcome === 'goal') ?? matches[0]
+  }
 
-function GameOver({ state, winnerLabel, onReset, onExit }: { state: GameState; winnerLabel: string; onReset: () => void; onExit: () => void }) { const share = () => copyText(`AFEDREZ: ${winnerLabel}. Resultado ${state.scores.azul} a ${state.scores.rojo}.`); return <div className="game-over"><div className="game-over-card"><span className="eyebrow">FINAL DEL PARTIDO</span><div className="final-score"><b>{state.scores.azul}</b><span>—</span><b>{state.scores.rojo}</b></div><h2>{winnerLabel}</h2><p>Se terminó el potrero. ¿Sale la revancha?</p><div className="final-actions"><button className="primary-button" onClick={onReset}>Revancha <span>↻</span></button><button className="secondary-button" onClick={share}>Compartir resultado</button><button className="text-button" onClick={onExit}>Volver al menú</button></div></div></div> }
+  return (
+    <div className="pitch" role="grid" aria-label="Cancha de AFEDREZ">
+      {Array.from({ length: BOARD_HEIGHT }, (_, y) =>
+        Array.from({ length: BOARD_WIDTH }, (_, x) => {
+          const pos = { x, y }
+          const player = getPlayerAt(state, pos)
+          const cellOption = getOptionForCell(pos)
+          const highlighted = Boolean(cellOption)
+          const isBall = samePosition(state.ball, pos)
+          const selected = player?.id === selectedId
+          const isTopBox = isInBox('azul', pos)
+          const isBottomBox = isInBox('rojo', pos)
+          const isLastFrom = Boolean(state.lastPlay && samePosition(state.lastPlay.from, pos))
+          const isLastTo = Boolean(state.lastPlay && samePosition(state.lastPlay.to, pos))
 
-function HowTo({ onClose }: { onClose: () => void }) { return <div className="modal-backdrop" onClick={onClose}><div className="howto-modal" onClick={(event) => event.stopPropagation()}><button className="modal-close" onClick={onClose}>×</button><span className="eyebrow">TRES IDEAS Y A JUGAR</span><h2>Leé la cancha.</h2><div className="howto-steps"><div><b>01</b><strong>Mové</strong><span>Cada rol tiene una geometría distinta. Con pelota, la conducción es de una casilla.</span></div><div><b>02</b><strong>Pasá</strong><span>Hasta tres casillas en línea o diagonal. Si un rival cruza la ruta, anticipa.</span></div><div><b>03</b><strong>Gambeteá</strong><span>Con una marca cerca, buscá una salida en L sin doble cobertura.</span></div><div><b>04</b><strong>Definí</strong><span>Atacá la zona final y rematá a un hueco del arco. El arquero bloquea lo que tiene cerca.</span></div></div><p className="howto-note">La presión necesita estar cerca y tener apoyo. No hay dados: la posición explica todo.</p><button className="primary-button" onClick={onClose}>Entendido, a jugar <span>→</span></button></div></div> }
-function actionIcon(type: Action['type']): string { return type === 'move' ? '↗' : type === 'dribble' ? '◇' : type === 'pass' ? '⌁' : type === 'tackle' ? '⊕' : '◉' }
-function actionLabel(action: Action): string { return action.type === 'move' ? 'Conducir / mover' : action.type === 'dribble' ? 'Gambetear' : action.type === 'pass' ? 'Dar pase' : action.type === 'tackle' ? 'Presionar' : 'Rematar' }
-function actionDestination(action: Action): string { if (action.type === 'tackle') return 'Recuperación al lado de la pelota'; const target = action.type === 'shoot' ? action.target : action.to; return `Hacia ${String.fromCharCode(65 + target.x)}${BOARD_HEIGHT - target.y}` }
-function getPlayer(state: GameState, id: string): Player | undefined { return state.players.find((player) => player.id === id) }
-function positionKey(pos: Position): string { return `${pos.x}-${pos.y}` }
-async function copyText(value: string) { if (!value) return; try { await navigator.clipboard.writeText(value) } catch { /* El enlace sigue visible para copiar manualmente. */ } }
-function AppRoot() { return <App /> }
+          let highlightClass = ''
+          if (cellOption) {
+            const t = cellOption.action.type
+            if (t === 'shoot') {
+              highlightClass = cellOption.meta?.outcome === 'goal' ? 'opt-shoot-goal' : 'opt-shoot-saved'
+            } else if (t === 'pass') {
+              highlightClass = cellOption.meta?.intercepted ? 'opt-pass-risky' : 'opt-pass'
+            } else if (t === 'dribble') {
+              highlightClass = 'opt-dribble'
+            } else if (t === 'tackle') {
+              highlightClass = 'opt-tackle'
+            } else {
+              highlightClass = 'opt-move'
+            }
+          }
+
+          return (
+            <button
+              key={positionKey(pos)}
+              className={`cell ${y % 2 ? 'stripe' : ''} ${isGoalCell(pos) ? 'goal-cell' : ''} ${y === 0 && isGoalCell(pos) ? 'goal-top' : ''} ${y === BOARD_HEIGHT - 1 && isGoalCell(pos) ? 'goal-bottom' : ''} ${isTopBox ? 'box-top' : ''} ${isBottomBox ? 'box-bottom' : ''} ${y === 2 ? 'attack-line-top' : ''} ${y === 4 ? 'attack-line-bottom' : ''} ${highlighted ? `highlighted ${highlightClass}` : ''} ${selected ? 'selected' : ''} ${isBall ? 'has-ball' : ''} ${isLastFrom ? 'last-from' : ''} ${isLastTo ? 'last-to' : ''}`}
+              onClick={() => {
+                onCellClick(pos)
+                if (player && !highlighted) onSelectPlayer(player)
+              }}
+              role="gridcell"
+              aria-label={`${String.fromCharCode(65 + x)}${BOARD_HEIGHT - y}${player ? `, ${player.name}` : ''}`}
+            >
+              <span className="coord-label">{String.fromCharCode(65 + x)}{BOARD_HEIGHT - y}</span>
+              {isGoalCell(pos) && <span className="goal-net" />}
+              {player && <PlayerPiece player={player} selected={selected} hasBall={isBall && player.team === state.possession} />}
+              {isBall && <span className="ball" title="Pelota">⚽</span>}
+              {cellOption && cellOption.action.type === 'shoot' && (
+                <span className={`shot-badge ${cellOption.meta?.outcome === 'goal' ? 'goal' : 'saved'}`}>
+                  {cellOption.meta?.outcome === 'goal' ? 'GOL' : 'ATAJA'}
+                </span>
+              )}
+              {cellOption && cellOption.action.type !== 'shoot' && !player && (
+                <span className={`target-dot ${highlightClass}`}>
+                  {cellOption.action.type === 'dribble' ? '◇' : ''}
+                </span>
+              )}
+            </button>
+          )
+        }),
+      )}
+    </div>
+  )
+}
+
+function PlayerPiece({ player, selected, hasBall }: { player: Player; selected: boolean; hasBall: boolean }) {
+  return (
+    <span className={`player-piece ${player.team} role-${player.role} ${selected ? 'is-selected' : ''} ${hasBall ? 'is-carrier' : ''}`}>
+      <span className="jersey-pattern" />
+      <strong>{ROLE_SHORT[player.role]}</strong>
+      <small>{player.name.replace('El ', '')}</small>
+    </span>
+  )
+}
+
+function PlayerBadge({ player }: { player: Player }) {
+  return (
+    <span className={`player-badge ${player.team}`}>
+      <span>{ROLE_SHORT[player.role]}</span>
+    </span>
+  )
+}
+
+function GameOver({
+  state,
+  winnerLabel,
+  onReset,
+  onExit,
+}: {
+  state: GameState
+  winnerLabel: string
+  onReset: () => void
+  onExit: () => void
+}) {
+  const share = () => copyText(`AFEDREZ: ${winnerLabel}. Resultado ${state.scores.azul} a ${state.scores.rojo}.`)
+  return (
+    <div className="game-over">
+      <div className="game-over-card">
+        <span className="eyebrow">FINAL DEL PARTIDO</span>
+        <div className="final-score">
+          <b>{state.scores.azul}</b>
+          <span>—</span>
+          <b>{state.scores.rojo}</b>
+        </div>
+        <h2>{winnerLabel}</h2>
+        <p>Se terminó el potrero. ¿Sale la revancha?</p>
+        <div className="final-actions">
+          <button className="primary-button" onClick={onReset}>
+            Revancha <span>↻</span>
+          </button>
+          <button className="secondary-button" onClick={share}>
+            Compartir resultado
+          </button>
+          <button className="text-button" onClick={onExit}>
+            Volver al menú
+          </button>
+        </div>
+      </div>
+    </div>
+  )
+}
+
+function HowTo({ onClose, onStartTutorial }: { onClose: () => void; onStartTutorial: () => void }) {
+  return (
+    <div className="modal-backdrop" onClick={onClose}>
+      <div className="howto-modal" onClick={(event) => event.stopPropagation()}>
+        <button className="modal-close" onClick={onClose}>
+          ×
+        </button>
+        <span className="eyebrow">POTRERO 7 · REGLAS EN 30 SEGUNDOS</span>
+        <h2>Cómo se juega y cómo se hace gol.</h2>
+        <div className="howto-steps">
+          <div>
+            <b>01</b>
+            <strong>Mové y conducí</strong>
+            <span>Sin pelota cada rol tiene su paso (2, 5, 8, 10, 9). Con pelota conducís 1 casilla en cualquier dirección.</span>
+          </div>
+          <div>
+            <b>02</b>
+            <strong>Pasá y gambeteá</strong>
+            <span>Pasá hasta 3 casillas en línea limpia (celeste). Con una marca pegada, gambeteá en L (violeta).</span>
+          </div>
+          <div>
+            <b>03</b>
+            <strong>Entrá al área</strong>
+            <span>Las últimas 2 filas son el área. Ahí quedás mano a mano: el arquero solo tapa su columna.</span>
+          </div>
+          <div>
+            <b>04</b>
+            <strong>Rematá de GOL</strong>
+            <span>Desde la zona de ataque elegí el palo en verde (GOL). El primero en llegar a 3 goles gana.</span>
+          </div>
+        </div>
+        <p className="howto-note">
+          Para defender: pegate al portador con apoyo de un compañero para presionar (naranja) o cortá la línea de pase.
+        </p>
+        <div className="howto-actions">
+          <button className="primary-button" onClick={onStartTutorial}>
+            Probar Práctica de Gol <span>→</span>
+          </button>
+          <button className="secondary-button" onClick={onClose}>
+            Entendido, a jugar
+          </button>
+        </div>
+      </div>
+    </div>
+  )
+}
+
+function actionIcon(type: Action['type']): string {
+  return type === 'move' ? '↗' : type === 'dribble' ? '◇' : type === 'pass' ? '⌁' : type === 'tackle' ? '⊕' : '◉'
+}
+
+function actionDestination(action: Action): string {
+  if (action.type === 'tackle') return 'Recuperación'
+  const target = action.type === 'shoot' ? action.target : action.to
+  return `A ${String.fromCharCode(65 + target.x)}${BOARD_HEIGHT - target.y}`
+}
+
+function getPlayer(state: GameState, id: string): Player | undefined {
+  return state.players.find((player) => player.id === id)
+}
+
+function positionKey(pos: Position): string {
+  return `${pos.x}-${pos.y}`
+}
+
+async function copyText(value: string) {
+  if (!value) return
+  try {
+    await navigator.clipboard.writeText(value)
+  } catch {
+    /* El enlace sigue visible para copiar manualmente. */
+  }
+}
+
+function AppRoot() {
+  return <App />
+}
+
 export default AppRoot

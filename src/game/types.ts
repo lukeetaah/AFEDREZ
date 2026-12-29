@@ -7,6 +7,25 @@ export type Team = 'azul' | 'rojo'
 export type Role = 'arquero' | 'defensor' | 'volante' | 'enganche' | 'delantero'
 export type Position = { x: number; y: number }
 export type GameMode = 'ia' | 'local' | 'online'
+export type AiDifficulty = 'principiante' | 'normal' | 'desafiante'
+export type ShotOutcome = 'goal' | 'saved' | 'blocked'
+export type NarrativeKind = 'match' | 'tactic' | 'coach'
+
+export type NarrativeEntry = {
+  turn: number
+  kind: NarrativeKind
+  text: string
+  highlight?: boolean
+}
+
+export type LastPlay = {
+  team: Team
+  type: ActionKind
+  from: Position
+  to: Position
+  outcome?: ShotOutcome
+  intercepted?: boolean
+}
 
 export type Player = {
   id: string
@@ -36,13 +55,21 @@ export type GameState = {
   winner?: Team | 'draw'
   lastEvent: string
   history: string[]
+  narrative?: NarrativeEntry[]
+  lastPlay?: LastPlay
   kickoffNumber: number
+  lastTackleTargetId?: string
 }
 
 export type ActionOption = {
   action: Action
   label: string
   hint?: string
+  meta?: {
+    outcome?: ShotOutcome
+    intercepted?: boolean
+    reason?: string
+  }
 }
 
 export const ROLE_LABEL: Record<Role, string> = {
