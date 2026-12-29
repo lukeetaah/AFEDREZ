@@ -5,11 +5,13 @@ import {
   getBallCarrier,
   getLegalActions,
   getPlayer,
+  getPlayerAt,
   isInAttackZone,
   isInBox,
   legalPassTargets,
   legalShotTargets,
   legalTackleTargets,
+  previewAction,
 } from './engine'
 import {
   BOARD_HEIGHT,
@@ -318,4 +320,93 @@ export function findAiPlayerToSelect(state: GameState, team: Team): string | und
   const carrier = getBallCarrier(state)
   if (carrier?.team === team) return carrier.id
   return getLegalActions(state, team)[0]?.playerId
+}
+
+export type CoachRecommendation = {
+  action: Action
+  targetPos: Position
+  headline: string
+  reason: string
+}
+
+export function getCoachRecommendation(state: GameState, team: Team): CoachRecommendation | undefined {
+  if (state.status !== 'playing' || state.turn !== team) return undefined
+  const action = chooseAiAction(state, team, 'normal')
+  if (!action) return undefined
+  const player = getPlayer(state, action.playerId)
+  if (!player) return undefined
+  const preview = previewAction(state, action)
+  const targetPos =
+    action.type === 'tackle'
+      ? (getPlayer(state, action.targetId)?.pos ?? player.pos)
+      : action.type === 'shoot'
+        ? action.target
+        : action.to
+
+  const coord = `${String.fromCharCode(65 + targetPos.x)}${BOARD_HEIGHT - targetPos.y}`
+  const shiftSummary = preview.teamShifts.length
+    ? ` Además, ${preview.teamShifts.map((s) => `${s.playerName} (${s.reason.toLowerCase()})`).join(' y ')}.`
+    : ''
+
+  if (action.type === 'shoot') {
+    return {
+      action,
+      targetPos,
+      headline: `¡Rematá con ${player.name} a ${coord}!`,
+      reason: `El arquero no llega a ese palo: es GOL directo.${shiftSummary}`,
+    }
+  }
+  if (action.type === 'tackle') {
+    return {
+      action,
+      targetPos,
+      headline: `Presioná con ${player.name}`,
+      reason: `Tenés apoyo suficiente para recuperar la pelota ahora.${shiftSummary}`,
+    }
+  }
+  if (action.type === 'dribble') {
+    return {
+      action,
+      targetPos,
+      headline: `Gambeteá con ${player.name} hacia ${coord}`,
+      reason: preview.opensGoalChance
+        ? `Te sacás la marca de encima y quedás con remate de GOL.${shiftSummary}`
+        : `Rompés la marca en L y avanzás con la pelota.${shiftSummary}`,
+    }
+  }
+  if (action.type === 'pass') {
+    const receiver = getPlayerAt(state, action.to)
+    return {
+      action,
+      targetPos,
+      headline: `Pasale con ${player.name} a ${receiver?.name ?? coord}`,
+      reason: preview.opensGoalChance
+        ? `¡Pase de gol! ${receiver?.name ?? 'Tu compañero'} queda mano a mano para rematar.${shiftSummary}`
+        : `${receiver?.name ?? 'Tu compañero'} está libre en línea limpia para hacer avanzar al equipo.${shiftSummary}`,
+    }
+  }
+
+  const carrying = samePosition(state.ball, player.pos) && player.team === state.possession
+  if (carrying) {
+    return {
+      action,
+      targetPos,
+      headline: `Conducí con ${player.name} a ${coord}`,
+      reason: preview.opensGoalChance
+        ? `Entrás al área y dejás al arquero sin ángulo: ¡se abre el GOL!${shiftSummary}`
+        : preview.rivalCanTackle
+          ? `Avanzás hacia el arco, aunque ojo que te pueden presionar.${shiftSummary}`
+          : `Avanzás protegido hacia el área rival.${shiftSummary}`,
+    }
+  }
+
+  return {
+    action,
+    targetPos,
+    headline: `Mové a ${player.name} a ${coord}`,
+    reason:
+      state.possession === team
+        ? `Abrís una línea de pase o acercás apoyo para que no te encierren.${shiftSummary}`
+        : `Cerrás espacios y te acercás para presionar al portador rival.${shiftSummary}`,
+  }
 }

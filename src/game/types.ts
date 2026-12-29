@@ -27,6 +27,14 @@ export type LastPlay = {
   intercepted?: boolean
 }
 
+export type TeamShift = {
+  playerId: string
+  playerName: string
+  from: Position
+  to: Position
+  reason: string
+}
+
 export type Player = {
   id: string
   team: Team
@@ -57,6 +65,7 @@ export type GameState = {
   history: string[]
   narrative?: NarrativeEntry[]
   lastPlay?: LastPlay
+  teamShifts?: TeamShift[]
   kickoffNumber: number
   lastTackleTargetId?: string
 }

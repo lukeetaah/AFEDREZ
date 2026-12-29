@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest'
-import { chooseAiAction, playAiTurn } from './ai'
-import { applyAction, createInitialState, evaluateShot, legalMoveTargets, legalShotTargets } from './engine'
+import { chooseAiAction, getCoachRecommendation, playAiTurn } from './ai'
+import { applyAction, createInitialState, evaluateShot, legalMoveTargets, legalShotTargets, previewAction } from './engine'
 import { createTutorialState } from './tutorial'
 import type { AiDifficulty, GameState, Player } from './types'
 
@@ -96,6 +96,22 @@ describe('AFEDREZ 2.0: mecánica de gol, tutorial e IA', () => {
     state.turn = 'azul'
     const action = chooseAiAction(state, 'azul', 'normal')
     expect(action?.type).toBe('shoot')
+  })
+
+  it('acompaña con compañeros al conducir o pasar y anticipa el efecto en previewAction', () => {
+    const state = createInitialState()
+    const enganche = blue(state, 'enganche')
+    const preview = previewAction(state, { type: 'move', playerId: enganche.id, to: { x: 3, y: 3 } })
+    expect(preview.teamShifts.length).toBeGreaterThan(0)
+    expect(preview.nextState.teamShifts?.length).toBe(preview.teamShifts.length)
+  })
+
+  it('genera una recomendación en vivo válida con getCoachRecommendation', () => {
+    const state = createInitialState()
+    const rec = getCoachRecommendation(state, 'azul')
+    expect(rec).toBeDefined()
+    expect(rec!.headline.length).toBeGreaterThan(5)
+    expect(rec!.reason.length).toBeGreaterThan(10)
   })
 
   it('simula partidos completos entre los distintos niveles de IA sin bloqueos y con goles', () => {

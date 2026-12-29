@@ -1,5 +1,5 @@
-import { useCallback, useEffect, useRef, useState } from 'react'
-import { playAiTurn } from './game/ai'
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import { getCoachRecommendation, playAiTurn, type CoachRecommendation } from './game/ai'
 import {
   applyAction,
   createInitialState,
@@ -12,6 +12,8 @@ import {
   isInAttackZone,
   isInBox,
   legalShotTargets,
+  previewAction,
+  type ActionPreview,
 } from './game/engine'
 import { createGuestSession, createHostSession, type OnlineMessage, type OnlineSession } from './game/online'
 import { createTutorialState, TUTORIAL_STEPS } from './game/tutorial'
@@ -56,6 +58,8 @@ function App() {
   const [onlineStatus, setOnlineStatus] = useState('Preparando la conexión…')
   const [inviteLink, setInviteLink] = useState('')
   const [showHowTo, setShowHowTo] = useState(false)
+  const [coachEnabled, setCoachEnabled] = useState(true)
+  const [hoveredAction, setHoveredAction] = useState<Action | undefined>(undefined)
   const [goalBanner, setGoalBanner] = useState<{ team: Team; text: string } | undefined>(undefined)
   const sessionRef = useRef<OnlineSession | undefined>(undefined)
   const stateRef = useRef(state)
@@ -123,11 +127,15 @@ function App() {
     setTutorialActive(false)
     setTutorialStep(0)
     setGoalBanner(undefined)
-    if (nextDifficulty) setDifficulty(nextDifficulty)
+    if (nextDifficulty) {
+      setDifficulty(nextDifficulty)
+      setCoachEnabled(nextDifficulty !== 'desafiante')
+    }
     setMode(nextMode)
     setState(createInitialState())
     setSelectedId(undefined)
     setPendingOptions([])
+    setHoveredAction(undefined)
     setScreen('game')
   }
 
@@ -214,6 +222,7 @@ function App() {
     }
     setSelectedId(undefined)
     setPendingOptions([])
+    setHoveredAction(undefined)
   }
 
   const selectPlayer = (player: Player) => {
@@ -315,6 +324,10 @@ function App() {
         winnerLabel={winnerLabel}
         onlineStatus={onlineStatus}
         goalBanner={goalBanner}
+        coachEnabled={coachEnabled}
+        hoveredAction={hoveredAction}
+        onToggleCoach={() => setCoachEnabled((v) => !v)}
+        onHoverAction={setHoveredAction}
         onDismissGoalBanner={() => setGoalBanner(undefined)}
         onCellClick={handleCellClick}
         onSelectPlayer={selectPlayer}
@@ -503,6 +516,10 @@ function GameScreen({
   winnerLabel,
   onlineStatus,
   goalBanner,
+  coachEnabled,
+  hoveredAction,
+  onToggleCoach,
+  onHoverAction,
   onDismissGoalBanner,
   onCellClick,
   onSelectPlayer,
@@ -524,6 +541,10 @@ function GameScreen({
   winnerLabel: string
   onlineStatus: string
   goalBanner?: { team: Team; text: string }
+  coachEnabled: boolean
+  hoveredAction?: Action
+  onToggleCoach: () => void
+  onHoverAction: (action: Action | undefined) => void
   onDismissGoalBanner: () => void
   onCellClick: (pos: Position) => void
   onSelectPlayer: (player: Player) => void
@@ -576,6 +597,26 @@ function GameScreen({
   const activeTutorial = tutorialActive && tutorialStep < TUTORIAL_STEPS.length ? TUTORIAL_STEPS[tutorialStep] : undefined
   const tutorialDone = tutorialActive && tutorialStep >= TUTORIAL_STEPS.length
 
+  const coachRec: CoachRecommendation | undefined = useMemo(() => {
+    if (!coachEnabled || tutorialActive || !isMyTurn) return undefined
+    return getCoachRecommendation(state, state.turn)
+  }, [coachEnabled, isMyTurn, state, tutorialActive])
+
+  const activePreview: ActionPreview | undefined = useMemo(() => {
+    if (!hoveredAction || !isMyTurn) return undefined
+    return previewAction(state, hoveredAction)
+  }, [hoveredAction, isMyTurn, state])
+
+  const attackStage = !carrier || carrier.team !== (mode === 'local' ? state.turn : localTeam)
+    ? 0
+    : myTeamGoalChance
+      ? 3
+      : isInBox(carrier.team, carrier.pos)
+        ? 3
+        : isInAttackZone(carrier.team, carrier.pos)
+          ? 2
+          : 1
+
   return (
     <main className="game-shell">
       <header className="game-header">
@@ -589,6 +630,15 @@ function GameScreen({
           <strong>AFEDREZ</strong>
         </div>
         <div className="header-actions">
+          {!tutorialActive && (
+            <button
+              className={`coach-toggle ${coachEnabled ? 'active' : ''}`}
+              onClick={onToggleCoach}
+              title="Activar o desactivar sugerencias en vivo"
+            >
+              💡 Guía {coachEnabled ? 'ON' : 'OFF'}
+            </button>
+          )}
           <button className="icon-button" onClick={onHowTo} aria-label="Cómo jugar">
             ?
           </button>
@@ -634,7 +684,49 @@ function GameScreen({
 
       <div className={`match-status ${myTeamGoalChance ? 'goal-alert' : ''}`} aria-live="polite">
         {state.lastEvent}
+        {state.teamShifts && state.teamShifts.length > 0 && (
+          <span className="shifts-inline">
+            {' '}· 👥 {state.teamShifts.map((s) => `${s.playerName} (${s.reason.toLowerCase()})`).join(', ')}
+          </span>
+        )}
       </div>
+
+      {!tutorialActive && (
+        <div className="attack-progress" aria-label="Progreso hacia el gol">
+          <span className={attackStage >= 1 ? 'done' : attackStage === 0 ? 'current' : ''}>1. Recuperar</span>
+          <span className={attackStage >= 2 ? 'done' : attackStage === 1 ? 'current' : ''}>2. Zona de ataque</span>
+          <span className={attackStage >= 3 ? 'done' : attackStage === 2 ? 'current' : ''}>3. Entrar al área</span>
+          <span className={myTeamGoalChance ? 'current hot' : ''}>4. ¡Rematar de GOL!</span>
+        </div>
+      )}
+
+      {coachRec && (
+        <div className="coach-bar" role="region" aria-label="Entrenador en vivo">
+          <div className="coach-text">
+            <strong>💡 {coachRec.headline}</strong>
+            <span>{coachRec.reason}</span>
+          </div>
+          <div className="coach-actions">
+            <button
+              type="button"
+              className="coach-btn secondary"
+              onClick={() => {
+                const p = getPlayer(state, coachRec.action.playerId)
+                if (p) onSelectPlayer(p)
+              }}
+            >
+              Ver jugada
+            </button>
+            <button
+              type="button"
+              className="coach-btn primary"
+              onClick={() => onChooseAction(coachRec.action)}
+            >
+              Hacerla →
+            </button>
+          </div>
+        </div>
+      )}
 
       <div className="game-layout">
         <section className="pitch-wrap">
@@ -646,6 +738,9 @@ function GameScreen({
               state={state}
               selectedId={selectedId}
               options={options}
+              coachRec={coachRec}
+              preview={activePreview}
+              onHoverAction={onHoverAction}
               onCellClick={onCellClick}
               onSelectPlayer={onSelectPlayer}
             />
@@ -660,12 +755,29 @@ function GameScreen({
           <div className="goal-banner-bar bottom">
             <span>↑ TU ARCO · BARRIO SUR (D1–F1)</span>
           </div>
-          <div className={`pitch-tip ${myTeamGoalChance ? 'hot' : ''}`}>
-            <span className="ball-mini" />
-            <span>{carrier ? `${carrier.name} (${carrier.team === 'azul' ? 'Sur' : 'Norte'})` : 'Pelota suelta'}</span>
-            <span className="tip-divider">·</span>
-            <span>{situationText}</span>
-          </div>
+          {activePreview ? (
+            <div className={`preview-bar ${activePreview.opensGoalChance ? 'hot' : activePreview.rivalCanTackle ? 'warn' : 'safe'}`}>
+              <span>
+                {activePreview.opensGoalChance
+                  ? '🔥 ¡Abre chance de GOL!'
+                  : activePreview.rivalCanTackle
+                    ? '⚠️ Ojo: el rival puede presionar ahí si no acercás apoyo'
+                    : '✅ Jugada segura (sin presión inmediata)'}
+              </span>
+              {activePreview.teamShifts.length > 0 && (
+                <span>
+                  👥 Acompaña: {activePreview.teamShifts.map((s) => `${s.playerName} (${s.reason.toLowerCase()})`).join(' · ')}
+                </span>
+              )}
+            </div>
+          ) : (
+            <div className={`pitch-tip ${myTeamGoalChance ? 'hot' : ''}`}>
+              <span className="ball-mini" />
+              <span>{carrier ? `${carrier.name} (${carrier.team === 'azul' ? 'Sur' : 'Norte'})` : 'Pelota suelta'}</span>
+              <span className="tip-divider">·</span>
+              <span>{situationText}</span>
+            </div>
+          )}
           <div className="pitch-legend" aria-label="Referencias del tablero">
             <span><i className="leg-dot move" /> Mover / Conducir</span>
             <span><i className="leg-dot pass" /> Pase limpio</span>
@@ -706,6 +818,8 @@ function GameScreen({
                       <button
                         className={`action-button ${isGoalShot ? 'is-goal' : ''} ${isRisky ? 'is-risky' : ''}`}
                         key={`${option.action.type}-${index}`}
+                        onMouseEnter={() => onHoverAction(option.action)}
+                        onMouseLeave={() => onHoverAction(undefined)}
                         onClick={() => onChooseAction(option.action)}
                       >
                         <span className={`action-icon ${option.action.type} ${isGoalShot ? 'goal' : ''}`}>
@@ -794,12 +908,18 @@ function Pitch({
   state,
   selectedId,
   options,
+  coachRec,
+  preview,
+  onHoverAction,
   onCellClick,
   onSelectPlayer,
 }: {
   state: GameState
   selectedId?: string
   options: ActionOption[]
+  coachRec?: CoachRecommendation
+  preview?: ActionPreview
+  onHoverAction: (action: Action | undefined) => void
   onCellClick: (pos: Position) => void
   onSelectPlayer: (player: Player) => void
 }) {
@@ -831,6 +951,10 @@ function Pitch({
           const isBottomBox = isInBox('rojo', pos)
           const isLastFrom = Boolean(state.lastPlay && samePosition(state.lastPlay.from, pos))
           const isLastTo = Boolean(state.lastPlay && samePosition(state.lastPlay.to, pos))
+          const isCoachPlayer = Boolean(coachRec && player?.id === coachRec.action.playerId)
+          const isCoachTarget = Boolean(coachRec && samePosition(coachRec.targetPos, pos))
+          const ghostShift = preview?.teamShifts.find((s) => samePosition(s.to, pos))
+          const recentShift = !preview && state.teamShifts?.find((s) => samePosition(s.to, pos))
 
           let highlightClass = ''
           if (cellOption) {
@@ -851,7 +975,13 @@ function Pitch({
           return (
             <button
               key={positionKey(pos)}
-              className={`cell ${y % 2 ? 'stripe' : ''} ${isGoalCell(pos) ? 'goal-cell' : ''} ${y === 0 && isGoalCell(pos) ? 'goal-top' : ''} ${y === BOARD_HEIGHT - 1 && isGoalCell(pos) ? 'goal-bottom' : ''} ${isTopBox ? 'box-top' : ''} ${isBottomBox ? 'box-bottom' : ''} ${y === 2 ? 'attack-line-top' : ''} ${y === 4 ? 'attack-line-bottom' : ''} ${highlighted ? `highlighted ${highlightClass}` : ''} ${selected ? 'selected' : ''} ${isBall ? 'has-ball' : ''} ${isLastFrom ? 'last-from' : ''} ${isLastTo ? 'last-to' : ''}`}
+              className={`cell ${y % 2 ? 'stripe' : ''} ${isGoalCell(pos) ? 'goal-cell' : ''} ${y === 0 && isGoalCell(pos) ? 'goal-top' : ''} ${y === BOARD_HEIGHT - 1 && isGoalCell(pos) ? 'goal-bottom' : ''} ${isTopBox ? 'box-top' : ''} ${isBottomBox ? 'box-bottom' : ''} ${y === 2 ? 'attack-line-top' : ''} ${y === 4 ? 'attack-line-bottom' : ''} ${highlighted ? `highlighted ${highlightClass}` : ''} ${selected ? 'selected' : ''} ${isBall ? 'has-ball' : ''} ${isLastFrom ? 'last-from' : ''} ${isLastTo ? 'last-to' : ''} ${isCoachPlayer ? 'coach-player' : ''} ${isCoachTarget ? 'coach-target' : ''} ${ghostShift ? 'ghost-shift-cell' : ''} ${recentShift ? 'recent-shift-cell' : ''}`}
+              onMouseEnter={() => {
+                if (cellOption) onHoverAction(cellOption.action)
+              }}
+              onMouseLeave={() => {
+                if (cellOption) onHoverAction(undefined)
+              }}
               onClick={() => {
                 onCellClick(pos)
                 if (player && !highlighted) onSelectPlayer(player)
@@ -863,6 +993,11 @@ function Pitch({
               {isGoalCell(pos) && <span className="goal-net" />}
               {player && <PlayerPiece player={player} selected={selected} hasBall={isBall && player.team === state.possession} />}
               {isBall && <span className="ball" title="Pelota">⚽</span>}
+              {ghostShift && !player && (
+                <span className="ghost-shift-badge" title={ghostShift.reason}>
+                  ↗ {ghostShift.playerName.replace('El ', '')}
+                </span>
+              )}
               {cellOption && cellOption.action.type === 'shoot' && (
                 <span className={`shot-badge ${cellOption.meta?.outcome === 'goal' ? 'goal' : 'saved'}`}>
                   {cellOption.meta?.outcome === 'goal' ? 'GOL' : 'ATAJA'}

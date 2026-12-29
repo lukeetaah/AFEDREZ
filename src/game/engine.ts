@@ -12,6 +12,7 @@ import {
   type Role,
   type ShotOutcome,
   type Team,
+  type TeamShift,
   isInsideBoard,
   otherTeam,
   positionKey,
@@ -508,8 +509,12 @@ export function applyAction(state: GameState, action: Action): GameState {
   }
 
   if (next.status === 'playing' && !scoredGoal) {
+    const shifts = applyTeamFlow(next, player.id, player.team)
+    next.teamShifts = shifts
     next.actionCount += 1
     next.turn = otherTeam(state.turn)
+  } else {
+    next.teamShifts = []
   }
   if (next.status === 'playing' && scoredGoal) next.actionCount += 1
   if (next.status === 'playing' && next.actionCount >= MAX_ACTIONS) finishByScore(next)
@@ -518,6 +523,138 @@ export function applyAction(state: GameState, action: Action): GameState {
   next.history = [event, ...state.history].slice(0, 8)
   next.narrative = [...newEntries.reverse(), ...(state.narrative ?? [])].slice(0, 14)
   return next
+}
+
+export type ActionPreview = {
+  nextState: GameState
+  teamShifts: TeamShift[]
+  rivalCanTackle: boolean
+  opensGoalChance: boolean
+}
+
+export function previewAction(state: GameState, action: Action): ActionPreview {
+  const nextState = applyAction(state, action)
+  const player = getPlayer(state, action.playerId)
+  const team = player?.team ?? state.turn
+  const rival = otherTeam(team)
+  const carrier = getBallCarrier(nextState)
+
+  const rivalCanTackle = Boolean(
+    nextState.status === 'playing' &&
+      carrier &&
+      carrier.team === team &&
+      nextState.players.some(
+        (p) => p.team === rival && legalTackleTargets({ ...nextState, turn: rival }, p.id).length > 0,
+      ),
+  )
+
+  const opensGoalChance = Boolean(
+    nextState.status === 'playing' &&
+      carrier &&
+      carrier.team === team &&
+      legalShotTargets({ ...nextState, turn: team }, carrier).some(
+        (t) => evaluateShot(nextState, carrier, t).outcome === 'goal',
+      ),
+  )
+
+  return {
+    nextState,
+    teamShifts: nextState.teamShifts ?? [],
+    rivalCanTackle,
+    opensGoalChance,
+  }
+}
+
+/**
+ * Intelligent team accompaniment: after a player's action, up to 2 teammates
+ * automatically make 1-step tactical adjustments (support, forward run, or defensive shift)
+ * so the team moves as a unit instead of leaving the ball carrier isolated.
+ */
+function applyTeamFlow(state: GameState, actorId: string, team: Team): TeamShift[] {
+  const shifts: TeamShift[] = []
+  const movedIds = new Set<string>([actorId])
+  const carrier = getBallCarrier(state)
+
+  const stepToward = (player: Player, target: Position, preferForward = false): Position | undefined => {
+    const candidates: Position[] = []
+    for (const dx of [-1, 0, 1]) {
+      for (const dy of [-1, 0, 1]) {
+        if (!dx && !dy) continue
+        const p = { x: player.pos.x + dx, y: player.pos.y + dy }
+        if (!canOccupyCell(player, p) || getPlayerAt(state, p)) continue
+        candidates.push(p)
+      }
+    }
+    if (!candidates.length) return undefined
+    const d = direction(team)
+    candidates.sort((a, b) => {
+      const distA = Math.abs(a.x - target.x) + Math.abs(a.y - target.y)
+      const distB = Math.abs(b.x - target.x) + Math.abs(b.y - target.y)
+      if (distA !== distB) return distA - distB
+      if (preferForward) return (b.y - a.y) * d
+      return 0
+    })
+    const best = candidates[0]
+    const curDist = Math.abs(player.pos.x - target.x) + Math.abs(player.pos.y - target.y)
+    const newDist = Math.abs(best.x - target.x) + Math.abs(best.y - target.y)
+    return newDist < curDist ? best : undefined
+  }
+
+  if (carrier && carrier.team === team) {
+    // 1. Support runner: bring a nearby teammate closer to give support & passing option
+    const supportCandidates = state.players
+      .filter((p) => p.team === team && p.role !== 'arquero' && p.id !== carrier.id && !movedIds.has(p.id))
+      .filter((p) => distance(p.pos, carrier.pos) >= 2 && distance(p.pos, carrier.pos) <= 4)
+      .sort((a, b) => distance(a.pos, carrier.pos) - distance(b.pos, carrier.pos))
+
+    if (supportCandidates.length) {
+      const supporter = supportCandidates[0]
+      const dest = stepToward(supporter, carrier.pos, true)
+      if (dest) {
+        shifts.push({ playerId: supporter.id, playerName: supporter.name, from: { ...supporter.pos }, to: dest, reason: 'Acompaña en apoyo' })
+        supporter.pos = dest
+        movedIds.add(supporter.id)
+      }
+    }
+
+    // 2. Attacking runner: advance a forward/midfielder toward rival box without going offside
+    const goalTarget = { x: Math.max(2, Math.min(6, carrier.pos.x === 4 ? 3 : 4)), y: team === 'azul' ? 1 : BOARD_HEIGHT - 2 }
+    const attackRunners = state.players
+      .filter((p) => p.team === team && (p.role === 'delantero' || p.role === 'enganche' || p.role === 'volante') && p.id !== carrier.id && !movedIds.has(p.id))
+      .sort((a, b) => (team === 'azul' ? a.pos.y - b.pos.y : b.pos.y - a.pos.y))
+
+    for (const runner of attackRunners) {
+      const dest = stepToward(runner, goalTarget, true)
+      if (dest && !isOffside(state, carrier, { ...runner, pos: dest })) {
+        shifts.push({ playerId: runner.id, playerName: runner.name, from: { ...runner.pos }, to: dest, reason: 'Pica al espacio' })
+        runner.pos = dest
+        movedIds.add(runner.id)
+        break
+      }
+    }
+  } else {
+    // Defending: shift up to 2 nearest field players toward the ball / defensive line
+    const ownGoalY = team === 'azul' ? BOARD_HEIGHT - 1 : 0
+    const blockPoint = {
+      x: state.ball.x,
+      y: Math.round((state.ball.y + ownGoalY) / 2),
+    }
+    const defenders = state.players
+      .filter((p) => p.team === team && p.role !== 'arquero' && !movedIds.has(p.id))
+      .sort((a, b) => distance(a.pos, state.ball) - distance(b.pos, state.ball))
+
+    for (const def of defenders) {
+      if (shifts.length >= 2) break
+      const dest = stepToward(def, blockPoint, false)
+      if (dest) {
+        shifts.push({ playerId: def.id, playerName: def.name, from: { ...def.pos }, to: dest, reason: 'Cierra espacios' })
+        def.pos = dest
+        movedIds.add(def.id)
+      }
+    }
+  }
+
+  return shifts
 }
 
 function playerById(state: GameState, id: string): Player {

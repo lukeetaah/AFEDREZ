@@ -151,3 +151,42 @@ button { cursor: pointer; }
   .shot-badge { font-size: 7px; padding: 1px 4px; bottom: 2px; }
   .ball { font-size: 10px; }
 }
+
+
+/* --- Live Coach, Attack Progress & Team Accompaniment Preview --- */
+.coach-toggle { border: 1px solid var(--line); background: rgba(24, 43, 32, .8); color: #b4c3b7; border-radius: 999px; padding: 5px 11px; font-family: 'DM Mono', monospace; font-size: 10px; transition: border-color .15s, color .15s, background .15s; }
+.coach-toggle.active { border-color: rgba(216, 243, 108, .65); color: var(--yellow); background: rgba(216, 243, 108, .12); }
+
+.shifts-inline { color: #95dce9; font-size: 11px; }
+
+.attack-progress { max-width: 730px; margin: 0 auto 10px; display: grid; grid-template-columns: repeat(4, 1fr); gap: 6px; }
+.attack-progress span { text-align: center; font-family: 'DM Mono', monospace; font-size: 10px; padding: 5px 6px; border-radius: 5px; background: rgba(18, 36, 26, .7); color: #6e8575; border: 1px solid var(--line); }
+.attack-progress span.done { color: #9bd6a8; border-color: rgba(155, 214, 168, .35); background: rgba(34, 90, 56, .35); }
+.attack-progress span.current { color: var(--yellow); border-color: rgba(216, 243, 108, .55); background: rgba(216, 243, 108, .12); font-weight: 600; }
+.attack-progress span.current.hot { background: rgba(34, 197, 94, .22); border-color: #4ade80; color: #86efac; }
+
+.coach-bar { max-width: 1040px; margin: 0 auto 12px; padding: 10px 14px; border-radius: 8px; background: linear-gradient(135deg, rgba(25, 55, 62, .72), rgba(20, 42, 34, .88)); border: 1px solid rgba(118, 201, 223, .45); display: flex; justify-content: space-between; align-items: center; gap: 14px; }
+.coach-text strong { display: block; font-size: 13px; color: var(--yellow); margin-bottom: 2px; }
+.coach-text span { display: block; font-size: 11px; color: #d3e3d6; line-height: 1.38; }
+.coach-actions { display: flex; gap: 8px; flex-shrink: 0; }
+.coach-btn { border: 0; border-radius: 6px; padding: 7px 11px; font-size: 11px; font-weight: 600; white-space: nowrap; }
+.coach-btn.secondary { background: rgba(255, 255, 255, .1); color: #dce9de; }
+.coach-btn.primary { background: var(--yellow); color: #142116; }
+
+.preview-bar { display: flex; flex-wrap: wrap; justify-content: center; gap: 10px; font-family: 'DM Mono', monospace; font-size: 10px; min-height: 39px; align-items: center; padding: 6px 10px; border-radius: 6px; margin-top: 4px; }
+.preview-bar.safe { background: rgba(34, 197, 94, .12); color: #86efac; }
+.preview-bar.warn { background: rgba(245, 158, 11, .14); color: #fcd34d; }
+.preview-bar.hot { background: rgba(74, 222, 128, .22); color: var(--yellow); font-weight: 600; }
+
+.cell.coach-player { box-shadow: inset 0 0 0 2px rgba(118, 201, 223, .85); }
+.cell.coach-target { box-shadow: inset 0 0 0 2px dashed rgba(216, 243, 108, .9); }
+.cell.ghost-shift-cell { background: rgba(118, 201, 223, .2) !important; box-shadow: inset 0 0 0 2px dashed rgba(118, 201, 223, .8); }
+.cell.recent-shift-cell { box-shadow: inset 0 0 0 1px rgba(118, 201, 223, .42); }
+.ghost-shift-badge { position: absolute; z-index: 5; font-family: 'DM Mono', monospace; font-size: 9px; font-weight: 600; color: #b6ecf7; background: rgba(16, 36, 42, .88); padding: 2px 5px; border-radius: 4px; border: 1px solid rgba(118, 201, 223, .6); pointer-events: none; }
+
+@media (max-width: 650px) {
+  .coach-bar { flex-direction: column; align-items: flex-start; gap: 8px; }
+  .attack-progress { gap: 4px; }
+  .attack-progress span { font-size: 8px; padding: 4px 2px; }
+  .ghost-shift-badge { font-size: 7px; padding: 1px 3px; }
+}
