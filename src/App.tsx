@@ -932,6 +932,9 @@ function GameScreen({
                         <span>
                           <strong>{option.label}</strong>
                           <small>{option.hint ? `${actionDestination(option.action)} · ${option.hint}` : actionDestination(option.action)}</small>
+                          {option.meta?.reward && (
+                            <span className={`reward-pill ${option.meta.risk ?? 'safe'}`}>{option.meta.reward}</span>
+                          )}
                         </span>
                         <span className="arrow">→</span>
                       </button>
@@ -1041,80 +1044,205 @@ function Pitch({
     return matches.find((m) => m.meta?.outcome === 'goal') ?? matches[0]
   }
 
+  const toSvg = (p: Position) => ({ x: p.x * 100 + 50, y: p.y * 100 + 50 })
+  const lastFromSvg = state.lastPlay ? toSvg(state.lastPlay.from) : undefined
+  const lastToSvg = state.lastPlay ? toSvg(state.lastPlay.to) : undefined
+  const lastColor =
+    state.lastPlay?.outcome === 'goal'
+      ? '#4ade80'
+      : state.lastPlay?.type === 'pass'
+        ? state.lastPlay.intercepted
+          ? '#f87171'
+          : '#76c9df'
+        : state.lastPlay?.type === 'dribble'
+          ? '#e3b8f0'
+          : state.lastPlay?.type === 'tackle'
+            ? '#f59e0b'
+            : '#d8f36c'
+
+  const previewTarget = preview?.nextState.lastPlay ? toSvg(preview.nextState.lastPlay.to) : undefined
+  const previewFrom = preview?.nextState.lastPlay ? toSvg(preview.nextState.lastPlay.from) : undefined
+
   return (
-    <div className="pitch" role="grid" aria-label="Cancha de AFEDREZ">
-      {Array.from({ length: BOARD_HEIGHT }, (_, y) =>
-        Array.from({ length: BOARD_WIDTH }, (_, x) => {
-          const pos = { x, y }
-          const player = getPlayerAt(state, pos)
-          const cellOption = getOptionForCell(pos)
-          const highlighted = Boolean(cellOption)
-          const isBall = samePosition(state.ball, pos)
-          const selected = player?.id === selectedId
-          const isTopBox = isInBox('azul', pos)
-          const isBottomBox = isInBox('rojo', pos)
-          const isLastFrom = Boolean(state.lastPlay && samePosition(state.lastPlay.from, pos))
-          const isLastTo = Boolean(state.lastPlay && samePosition(state.lastPlay.to, pos))
-          const isCoachPlayer = Boolean(coachRec && player?.id === coachRec.action.playerId)
-          const isCoachTarget = Boolean(coachRec && samePosition(coachRec.targetPos, pos))
-          const ghostShift = preview?.teamShifts.find((s) => samePosition(s.to, pos))
-          const recentShift = !preview && state.teamShifts?.find((s) => samePosition(s.to, pos))
+    <div className="pitch-stage">
+      <div className="pitch" role="grid" aria-label="Cancha de AFEDREZ">
+        {Array.from({ length: BOARD_HEIGHT }, (_, y) =>
+          Array.from({ length: BOARD_WIDTH }, (_, x) => {
+            const pos = { x, y }
+            const player = getPlayerAt(state, pos)
+            const cellOption = getOptionForCell(pos)
+            const highlighted = Boolean(cellOption)
+            const isBall = samePosition(state.ball, pos)
+            const selected = player?.id === selectedId
+            const isTopBox = isInBox('azul', pos)
+            const isBottomBox = isInBox('rojo', pos)
+            const isLastFrom = Boolean(state.lastPlay && samePosition(state.lastPlay.from, pos))
+            const isLastTo = Boolean(state.lastPlay && samePosition(state.lastPlay.to, pos))
+            const isCoachPlayer = Boolean(coachRec && player?.id === coachRec.action.playerId)
+            const isCoachTarget = Boolean(coachRec && samePosition(coachRec.targetPos, pos))
+            const ghostShift = preview?.teamShifts.find((s) => samePosition(s.to, pos))
+            const recentShift = !preview && state.teamShifts?.find((s) => samePosition(s.to, pos))
 
-          let highlightClass = ''
-          if (cellOption) {
-            const t = cellOption.action.type
-            if (t === 'shoot') {
-              highlightClass = cellOption.meta?.outcome === 'goal' ? 'opt-shoot-goal' : 'opt-shoot-saved'
-            } else if (t === 'pass') {
-              highlightClass = cellOption.meta?.intercepted ? 'opt-pass-risky' : 'opt-pass'
-            } else if (t === 'dribble') {
-              highlightClass = 'opt-dribble'
-            } else if (t === 'tackle') {
-              highlightClass = 'opt-tackle'
-            } else {
-              highlightClass = 'opt-move'
+            let highlightClass = ''
+            if (cellOption) {
+              const t = cellOption.action.type
+              if (t === 'shoot') {
+                highlightClass = cellOption.meta?.outcome === 'goal' ? 'opt-shoot-goal' : 'opt-shoot-saved'
+              } else if (t === 'pass') {
+                highlightClass = cellOption.meta?.intercepted ? 'opt-pass-risky' : 'opt-pass'
+              } else if (t === 'dribble') {
+                highlightClass = 'opt-dribble'
+              } else if (t === 'tackle') {
+                highlightClass = 'opt-tackle'
+              } else {
+                highlightClass = 'opt-move'
+              }
             }
-          }
 
+            return (
+              <button
+                key={positionKey(pos)}
+                className={`cell ${y % 2 ? 'stripe' : ''} ${isGoalCell(pos) ? 'goal-cell' : ''} ${y === 0 && isGoalCell(pos) ? 'goal-top' : ''} ${y === BOARD_HEIGHT - 1 && isGoalCell(pos) ? 'goal-bottom' : ''} ${isTopBox ? 'box-top' : ''} ${isBottomBox ? 'box-bottom' : ''} ${y === 2 ? 'attack-line-top' : ''} ${y === 4 ? 'attack-line-bottom' : ''} ${highlighted ? `highlighted ${highlightClass}` : ''} ${selected ? 'selected' : ''} ${isBall ? 'has-ball' : ''} ${isLastFrom ? 'last-from' : ''} ${isLastTo ? 'last-to' : ''} ${isCoachPlayer ? 'coach-player' : ''} ${isCoachTarget ? 'coach-target' : ''} ${ghostShift ? 'ghost-shift-cell' : ''} ${recentShift ? 'recent-shift-cell' : ''}`}
+                onMouseEnter={() => {
+                  if (cellOption) onHoverAction(cellOption.action)
+                }}
+                onMouseLeave={() => {
+                  if (cellOption) onHoverAction(undefined)
+                }}
+                onClick={() => {
+                  onCellClick(pos)
+                  if (player && !highlighted) onSelectPlayer(player)
+                }}
+                role="gridcell"
+                aria-label={`${String.fromCharCode(65 + x)}${BOARD_HEIGHT - y}${player ? `, ${player.name}` : ''}`}
+              >
+                <span className="coord-label">{String.fromCharCode(65 + x)}{BOARD_HEIGHT - y}</span>
+                {isGoalCell(pos) && <span className="goal-net" />}
+                {ghostShift && !player && (
+                  <span className="ghost-shift-badge" title={ghostShift.reason}>
+                    ↗ {ghostShift.playerName.replace('El ', '')}
+                  </span>
+                )}
+                {cellOption && cellOption.action.type === 'shoot' && (
+                  <span className={`shot-badge ${cellOption.meta?.outcome === 'goal' ? 'goal' : 'saved'}`}>
+                    {cellOption.meta?.outcome === 'goal' ? 'GOL' : 'ATAJA'}
+                  </span>
+                )}
+                {cellOption && cellOption.action.type !== 'shoot' && !player && (
+                  <span className={`target-dot ${highlightClass}`}>
+                    {cellOption.action.type === 'dribble' ? '◇' : ''}
+                  </span>
+                )}
+              </button>
+            )
+          }),
+        )}
+      </div>
+
+      {/* SVG Trajectory & Tactical Preview Layer */}
+      <svg className="pitch-fx" viewBox="0 0 900 700" preserveAspectRatio="none" aria-hidden="true">
+        <defs>
+          <marker id="arrow-last" markerWidth="8" markerHeight="8" refX="6" refY="3" orient="auto">
+            <path d="M0,0 L0,6 L7,3 z" fill={lastColor} />
+          </marker>
+          <marker id="arrow-preview" markerWidth="8" markerHeight="8" refX="6" refY="3" orient="auto">
+            <path d="M0,0 L0,6 L7,3 z" fill="#d8f36c" />
+          </marker>
+          <marker id="arrow-shift" markerWidth="7" markerHeight="7" refX="5" refY="3" orient="auto">
+            <path d="M0,0 L0,6 L6,3 z" fill="#76c9df" />
+          </marker>
+        </defs>
+
+        {lastFromSvg && lastToSvg && (
+          <g key={`fx-${state.actionCount}`}>
+            <line
+              x1={lastFromSvg.x}
+              y1={lastFromSvg.y}
+              x2={lastToSvg.x}
+              y2={lastToSvg.y}
+              stroke={lastColor}
+              strokeWidth="5"
+              strokeDasharray="12 8"
+              strokeLinecap="round"
+              markerEnd="url(#arrow-last)"
+              className="fx-trail"
+            />
+            <circle cx={lastToSvg.x} cy={lastToSvg.y} r="28" fill="none" stroke={lastColor} strokeWidth="4" className="fx-ring" />
+          </g>
+        )}
+
+        {previewFrom && previewTarget && (
+          <line
+            x1={previewFrom.x}
+            y1={previewFrom.y}
+            x2={previewTarget.x}
+            y2={previewTarget.y}
+            stroke="#d8f36c"
+            strokeWidth="4"
+            strokeDasharray="8 6"
+            markerEnd="url(#arrow-preview)"
+            opacity="0.85"
+          />
+        )}
+
+        {preview?.teamShifts.map((shift) => {
+          const from = toSvg(shift.from)
+          const to = toSvg(shift.to)
           return (
-            <button
-              key={positionKey(pos)}
-              className={`cell ${y % 2 ? 'stripe' : ''} ${isGoalCell(pos) ? 'goal-cell' : ''} ${y === 0 && isGoalCell(pos) ? 'goal-top' : ''} ${y === BOARD_HEIGHT - 1 && isGoalCell(pos) ? 'goal-bottom' : ''} ${isTopBox ? 'box-top' : ''} ${isBottomBox ? 'box-bottom' : ''} ${y === 2 ? 'attack-line-top' : ''} ${y === 4 ? 'attack-line-bottom' : ''} ${highlighted ? `highlighted ${highlightClass}` : ''} ${selected ? 'selected' : ''} ${isBall ? 'has-ball' : ''} ${isLastFrom ? 'last-from' : ''} ${isLastTo ? 'last-to' : ''} ${isCoachPlayer ? 'coach-player' : ''} ${isCoachTarget ? 'coach-target' : ''} ${ghostShift ? 'ghost-shift-cell' : ''} ${recentShift ? 'recent-shift-cell' : ''}`}
-              onMouseEnter={() => {
-                if (cellOption) onHoverAction(cellOption.action)
-              }}
-              onMouseLeave={() => {
-                if (cellOption) onHoverAction(undefined)
-              }}
-              onClick={() => {
-                onCellClick(pos)
-                if (player && !highlighted) onSelectPlayer(player)
-              }}
-              role="gridcell"
-              aria-label={`${String.fromCharCode(65 + x)}${BOARD_HEIGHT - y}${player ? `, ${player.name}` : ''}`}
-            >
-              <span className="coord-label">{String.fromCharCode(65 + x)}{BOARD_HEIGHT - y}</span>
-              {isGoalCell(pos) && <span className="goal-net" />}
-              {player && <PlayerPiece player={player} selected={selected} hasBall={isBall && player.team === state.possession} />}
-              {isBall && <span className="ball" title="Pelota">⚽</span>}
-              {ghostShift && !player && (
-                <span className="ghost-shift-badge" title={ghostShift.reason}>
-                  ↗ {ghostShift.playerName.replace('El ', '')}
-                </span>
-              )}
-              {cellOption && cellOption.action.type === 'shoot' && (
-                <span className={`shot-badge ${cellOption.meta?.outcome === 'goal' ? 'goal' : 'saved'}`}>
-                  {cellOption.meta?.outcome === 'goal' ? 'GOL' : 'ATAJA'}
-                </span>
-              )}
-              {cellOption && cellOption.action.type !== 'shoot' && !player && (
-                <span className={`target-dot ${highlightClass}`}>
-                  {cellOption.action.type === 'dribble' ? '◇' : ''}
-                </span>
-              )}
-            </button>
+            <line
+              key={shift.playerId}
+              x1={from.x}
+              y1={from.y}
+              x2={to.x}
+              y2={to.y}
+              stroke="#76c9df"
+              strokeWidth="3.5"
+              strokeDasharray="6 5"
+              markerEnd="url(#arrow-shift)"
+              opacity="0.85"
+            />
           )
-        }),
+        })}
+      </svg>
+
+      {/* Smoothly Animated Players & Ball Layer */}
+      <div className="pitch-entities" aria-hidden="true">
+        {state.players.map((player) => {
+          const isSelected = player.id === selectedId
+          const isCarrier = samePosition(state.ball, player.pos) && player.team === state.possession
+          const style = {
+            left: `${((player.pos.x + 0.5) / BOARD_WIDTH) * 100}%`,
+            top: `${((player.pos.y + 0.5) / BOARD_HEIGHT) * 100}%`,
+          }
+          return (
+            <div key={player.id} className="entity-slot" style={style}>
+              <PlayerPiece player={player} selected={isSelected} hasBall={isCarrier} />
+            </div>
+          )
+        })}
+
+        <div
+          className={`ball-token ${state.lastPlay?.looseBall ? 'is-loose' : ''}`}
+          style={{
+            left: `${((state.ball.x + 0.72) / BOARD_WIDTH) * 100}%`,
+            top: `${((state.ball.y + 0.24) / BOARD_HEIGHT) * 100}%`,
+          }}
+        >
+          ⚽
+        </div>
+      </div>
+
+      {state.lastPlay?.callout && (
+        <div
+          key={`callout-${state.actionCount}`}
+          className={`play-callout ${state.lastPlay.counterAttack ? 'counter' : state.lastPlay.looseBall ? 'clash' : ''}`}
+          style={{
+            left: `${((state.lastPlay.to.x + 0.5) / BOARD_WIDTH) * 100}%`,
+            top: `${((state.lastPlay.to.y + 0.12) / BOARD_HEIGHT) * 100}%`,
+          }}
+        >
+          {state.lastPlay.callout}
+        </div>
       )}
     </div>
   )

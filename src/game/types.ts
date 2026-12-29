@@ -89,6 +89,9 @@ export type LastPlay = {
   to: Position
   outcome?: ShotOutcome
   intercepted?: boolean
+  callout?: string
+  counterAttack?: boolean
+  looseBall?: boolean
 }
 
 export type TeamShift = {
@@ -151,6 +154,8 @@ export type ActionOption = {
     outcome?: ShotOutcome
     intercepted?: boolean
     reason?: string
+    risk?: 'safe' | 'contested' | 'high'
+    reward?: string
   }
 }
 

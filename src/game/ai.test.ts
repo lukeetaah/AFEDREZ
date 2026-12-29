@@ -4,11 +4,11 @@ import {
   applyAction,
   createInitialState,
   evaluateShot,
+  evaluateTackle,
   legalDribbleTargets,
   legalMoveTargets,
   legalPassTargets,
   legalShotTargets,
-  legalTackleTargets,
   previewAction,
   resumeSecondHalf,
 } from './engine'
@@ -126,14 +126,16 @@ describe('AFEDREZ 3.0 | EL CAMPITO: atributos, reloj, penales e IA', () => {
     state.ball = { ...canonero.pos }
     expect(legalShotTargets(state, canonero).length).toBeGreaterThan(0)
 
-    // 3. El Tanque (fuerza: 10) resiste presión 1v1 de un rival con quite < 8
+    // 3. El Tanque (fuerza: 10) resiste el choque 1v1 contra un rival débil en quite (El Rayo)
     tanque.pos = { x: 4, y: 3 }
     state.ball = { ...tanque.pos }
     state.possession = 'azul'
     state.turn = 'rojo'
     const rayo = state.players.find((p) => p.team === 'rojo' && p.profileId === 'rayo')!
     rayo.pos = { x: 4, y: 4 }
-    expect(legalTackleTargets(state, rayo.id)).toHaveLength(0)
+    const duel = evaluateTackle(state, rayo, tanque)
+    expect(duel.mode).toBe('clash')
+    expect(duel.winBall).toBe(false)
 
     // 4. El Firulete (gambeta: 10) puede gambetear incluso con 2 rivales cubriendo la salida
     state.turn = 'rojo'

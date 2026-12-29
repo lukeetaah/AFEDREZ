@@ -231,16 +231,31 @@ export function legalDribbleTargets(state: GameState, playerId: string): Positio
   if (!player || !carrier || player.id !== carrier.id || player.team !== state.turn || state.phase === 'halftime' || state.phase === 'penalties') return []
 
   const nearbyRivals = state.players.filter((candidate) => candidate.team !== player.team && distance(candidate.pos, player.pos) === 1)
-  if (!nearbyRivals.length) return []
-
-  const maxExitCover = player.stats.gambeta >= 8 && player.stamina >= 30 ? 2 : 1
   const targets: Position[] = []
-  for (const [dx, dy] of [[2, 1], [2, -1], [-2, 1], [-2, -1], [1, 2], [1, -2], [-1, 2], [-1, -2]] as Array<[number, number]>) {
-    const target = { x: player.pos.x + dx, y: player.pos.y + dy }
-    if (!canOccupyCell(player, target) || getPlayerAt(state, target) || !dribbleRouteIsClear(state, player.pos, target)) continue
-    const rivalCover = state.players.filter((candidate) => candidate.team !== player.team && distance(candidate.pos, target) === 1).length
-    if (rivalCover <= maxExitCover) targets.push(target)
+
+  // 1. Gambeta en L cuando hay marca cercana
+  if (nearbyRivals.length > 0) {
+    const maxExitCover = player.stats.gambeta >= 8 && player.stamina >= 30 ? 2 : 1
+    for (const [dx, dy] of [[2, 1], [2, -1], [-2, 1], [-2, -1], [1, 2], [1, -2], [-1, 2], [-1, -2]] as Array<[number, number]>) {
+      const target = { x: player.pos.x + dx, y: player.pos.y + dy }
+      if (!canOccupyCell(player, target) || getPlayerAt(state, target) || !dribbleRouteIsClear(state, player.pos, target)) continue
+      const rivalCover = state.players.filter((candidate) => candidate.team !== player.team && distance(candidate.pos, target) === 1).length
+      if (rivalCover <= maxExitCover) targets.push(target)
+    }
   }
+
+  // 2. Desborde vertical / diagonal de 2 casillas cuando hay espacio por delante
+  if (player.stamina >= 25 && (player.stats.velocidad >= 7 || player.stats.agilidad >= 7 || player.role === 'delantero')) {
+    const d = direction(player.team)
+    for (const dx of [-1, 0, 1]) {
+      const mid = { x: player.pos.x + dx, y: player.pos.y + d }
+      const target = { x: player.pos.x + dx * 2, y: player.pos.y + d * 2 }
+      if (isInsideBoard(mid) && !getPlayerAt(state, mid) && canOccupyCell(player, target) && !getPlayerAt(state, target)) {
+        targets.push(target)
+      }
+    }
+  }
+
   return uniquePositions(targets)
 }
 
@@ -393,18 +408,34 @@ export function legalShotTargets(state: GameState, player: Player): Position[] {
   return [3, 4, 5].map((x) => ({ x, y: goalY })).filter((target) => Math.abs(target.x - player.pos.x) <= 2 && Math.abs(target.y - player.pos.y) <= maxDy && shotPathClear(state, player.pos, target, player.id))
 }
 
+export function evaluateTackle(
+  state: GameState,
+  challenger: Player,
+  carrier: Player,
+): { mode: 'clean' | 'clash'; winBall: boolean; reason: string } {
+  const support = state.players.filter((p) => p.team === carrier.team && p.id !== carrier.id && distance(p.pos, carrier.pos) <= 1).length
+  const pressure = state.players.filter((p) => p.team === challenger.team && p.id !== challenger.id && distance(p.pos, challenger.pos) <= 1).length
+
+  if (pressure >= support && !(carrier.stats.fuerza >= 9 && carrier.stamina >= 40 && pressure === support && challenger.stats.quite < 8)) {
+    return {
+      mode: 'clean',
+      winBall: true,
+      reason: 'Quite limpio + contraataque',
+    }
+  }
+  const duelWin = challenger.stats.fuerza + challenger.stats.quite + pressure * 2 >= carrier.stats.fuerza + support * 2 + 2
+  return {
+    mode: 'clash',
+    winBall: duelWin,
+    reason: duelWin ? 'Choque fuerte: gana la pelota' : 'Choque 50/50: pelota dividida',
+  }
+}
+
 export function legalTackleTargets(state: GameState, playerId: string): string[] {
   const challenger = getPlayer(state, playerId)
   const carrier = getBallCarrier(state)
   if (!challenger || !carrier || challenger.team !== state.turn || challenger.team === carrier.team || distance(challenger.pos, carrier.pos) !== 1 || state.phase === 'halftime' || state.phase === 'penalties') return []
   if (challenger.id === state.lastTackleTargetId) return []
-  const support = state.players.filter((p) => p.team === carrier.team && p.id !== carrier.id && distance(p.pos, carrier.pos) <= 1).length
-  const pressure = state.players.filter((p) => p.team === challenger.team && p.id !== challenger.id && distance(p.pos, challenger.pos) <= 1).length
-  if (pressure < support) return []
-  // Physical duel: a fresh strong carrier (e.g. El Tanque) resists a lone weak tackler
-  if (carrier.stats.fuerza >= 9 && carrier.stamina >= 40 && pressure === support && challenger.stats.quite < 8) {
-    return []
-  }
   return [carrier.id]
 }
 
@@ -417,26 +448,49 @@ export function getActionOptions(state: GameState, playerId: string): ActionOpti
     label: hasBall ? 'Conducir' : 'Mover',
     hint: hasBall && isInBox(player.team, to) ? '¡Entrás al área!' : undefined,
   }))
-  legalDribbleTargets(state, playerId).forEach((to) =>
+  legalDribbleTargets(state, playerId).forEach((to) => {
+    const isBurst = Math.abs(to.x - player.pos.x) <= 1 || Math.abs(to.y - player.pos.y) <= 1 ? false : false
+    const isStraightBurst = Math.abs(to.x - player.pos.x) === 0 || Math.abs(to.x - player.pos.x) === Math.abs(to.y - player.pos.y)
+    void isBurst
     options.push({
       action: { type: 'dribble', playerId, to },
-      label: 'Gambetear',
-      hint: isInBox(player.team, to) ? 'Salida al área' : 'Quiebre en L',
-    }),
-  )
+      label: isStraightBurst ? 'Desbordar' : 'Gambetear',
+      hint: isInBox(player.team, to) ? '¡Al área a toda velocidad!' : isStraightBurst ? 'Aceleración de 2 casillas' : 'Quiebre en L',
+      meta: { risk: 'safe', reward: isInBox(player.team, to) ? 'Entra al área' : 'Gana terreno' },
+    })
+  })
   legalPassTargets(state, playerId).forEach((to) => {
     const { interceptedBy } = evaluatePass(state, player, to)
     const receiver = getPlayerAt(state, to)
+    const forward = (to.y - player.pos.y) * direction(player.team) > 0
     options.push({
       action: { type: 'pass', playerId, to },
-      label: interceptedBy ? `Pasar (corta ${interceptedBy.name})` : `Pasar a ${receiver?.name ?? 'compañero'}`,
-      hint: interceptedBy ? `Riesgo: ${interceptedBy.name} está en la línea` : isInBox(player.team, to) ? 'Pase de gol al área' : 'Línea limpia',
-      meta: { intercepted: Boolean(interceptedBy), reason: interceptedBy ? `${interceptedBy.name} intercepta este pase` : undefined },
+      label: interceptedBy ? `Pasar (corta ${interceptedBy.name})` : forward ? `Pared con ${receiver?.name ?? 'compañero'}` : `Pasar a ${receiver?.name ?? 'compañero'}`,
+      hint: interceptedBy
+        ? `Riesgo: ${interceptedBy.name} está en la línea`
+        : isInBox(player.team, to)
+          ? 'Pase de gol al área'
+          : forward
+            ? 'Pase + pique al vacío'
+            : 'Línea limpia',
+      meta: {
+        intercepted: Boolean(interceptedBy),
+        risk: interceptedBy ? 'high' : 'safe',
+        reward: forward && !interceptedBy ? 'Pared y avance' : undefined,
+        reason: interceptedBy ? `${interceptedBy.name} intercepta este pase` : undefined,
+      },
     })
   })
-  legalTackleTargets(state, playerId).forEach((targetId) =>
-    options.push({ action: { type: 'tackle', playerId, targetId }, label: 'Presionar', hint: 'Recuperar la pelota' }),
-  )
+  legalTackleTargets(state, playerId).forEach((targetId) => {
+    const carrier = getPlayer(state, targetId)
+    const duel = carrier ? evaluateTackle(state, player, carrier) : { mode: 'clean' as const, winBall: true, reason: 'Recuperar la pelota' }
+    options.push({
+      action: { type: 'tackle', playerId, targetId },
+      label: duel.mode === 'clean' ? 'Quitar' : 'Choque físico',
+      hint: duel.reason,
+      meta: { risk: duel.mode === 'clean' ? 'safe' : 'contested', reward: duel.winBall ? 'Contraataque' : 'Pelota dividida' },
+    })
+  })
   legalShotTargets(state, player).forEach((target) => {
     const shot = evaluateShot(state, player, target)
     options.push({
@@ -525,11 +579,20 @@ export function applyAction(state: GameState, action: Action): GameState {
     }
   }
   if (action.type === 'dribble') {
+    const isStraightBurst = Math.abs(action.to.x - player.pos.x) === 0 || Math.abs(action.to.x - player.pos.x) === Math.abs(action.to.y - player.pos.y)
     playerById(next, player.id).pos = action.to
     next.ball = action.to
     next.possession = player.team
-    next.lastPlay = { team: player.team, type: 'dribble', from: player.pos, to: action.to }
-    event = `${player.name} gambetea y sale por ${formatPosition(action.to)}.`
+    next.lastPlay = {
+      team: player.team,
+      type: 'dribble',
+      from: player.pos,
+      to: action.to,
+      callout: isStraightBurst ? '¡DESBORDE!' : '¡GAMBETA!',
+    }
+    event = isStraightBurst
+      ? `${player.name} acelera y desborda hasta ${formatPosition(action.to)}.`
+      : `${player.name} gambetea y sale por ${formatPosition(action.to)}.`
     newEntries.push({ turn: turnNum, kind: 'match', text: event, highlight: isInBox(player.team, action.to) })
     if (isInBox(player.team, action.to)) {
       newEntries.push({ turn: turnNum, kind: 'tactic', text: `¡Quiebre en el área! ${player.name} dejó atrás la marca y tiene ángulo de gol.` })
@@ -542,15 +605,31 @@ export function applyAction(state: GameState, action: Action): GameState {
     if (blocked) {
       next.ball = blocked.pos
       next.possession = blocked.team
-      next.lastPlay = { team: player.team, type: 'pass', from: player.pos, to: blocked.pos, intercepted: true }
-      event = `¡Pase cortado! ${blocked.name} anticipa la pelota.`
+      next.lastPlay = { team: player.team, type: 'pass', from: player.pos, to: blocked.pos, intercepted: true, callout: '¡CORTÓ!', counterAttack: true }
+      event = `¡Pase cortado! ${blocked.name} anticipa y sale de contra.`
       newEntries.push({ turn: turnNum, kind: 'match', text: event, highlight: true })
-      newEntries.push({ turn: turnNum, kind: 'tactic', text: `${teamLabel(blocked.team)} leyó la línea de pase y recuperó la posesión.` })
+      newEntries.push({ turn: turnNum, kind: 'tactic', text: `${teamLabel(blocked.team)} leyó la línea de pase y lanzó el contraataque.` })
     } else {
       next.ball = receiver.pos
       next.possession = receiver.team
-      next.lastPlay = { team: player.team, type: 'pass', from: player.pos, to: receiver.pos }
-      event = `${player.name} encuentra a ${receiver.name}: pase limpio.`
+      const d = direction(player.team)
+      const isForward = (receiver.pos.y - player.pos.y) * d > 0
+      let paredMsg = ''
+      if (isForward && player.role !== 'arquero') {
+        const sprintCell = { x: player.pos.x, y: player.pos.y + d }
+        if (canOccupyCell(player, sprintCell) && !getPlayerAt(next, sprintCell)) {
+          playerById(next, player.id).pos = sprintCell
+          paredMsg = ' y pica al vacío'
+        }
+      }
+      next.lastPlay = {
+        team: player.team,
+        type: 'pass',
+        from: player.pos,
+        to: receiver.pos,
+        callout: paredMsg ? '¡PARED!' : undefined,
+      }
+      event = `${player.name} toca para ${receiver.name}${paredMsg}.`
       newEntries.push({ turn: turnNum, kind: 'match', text: event, highlight: isInBox(receiver.team, receiver.pos) })
       if (isInBox(receiver.team, receiver.pos)) {
         newEntries.push({ turn: turnNum, kind: 'tactic', text: `${receiver.name} recibe dentro del área en ${formatPosition(receiver.pos)}: ¡peligro de gol!` })
@@ -560,14 +639,57 @@ export function applyAction(state: GameState, action: Action): GameState {
   if (action.type === 'tackle') {
     if (next.matchStats) next.matchStats[player.team].tackles += 1
     const target = next.players.find((candidate) => candidate.id === action.targetId)!
-    const challengerPos = playerById(next, player.id).pos
-    next.ball = challengerPos
-    next.possession = player.team
-    next.lastTackleTargetId = target.id
-    next.lastPlay = { team: player.team, type: 'tackle', from: player.pos, to: target.pos }
-    event = `${player.name} recupera con una presión justa.`
-    newEntries.push({ turn: turnNum, kind: 'match', text: event, highlight: true })
-    target.pos = { ...target.pos }
+    const duel = evaluateTackle(state, player, target)
+    const challenger = playerById(next, player.id)
+
+    if (duel.winBall) {
+      next.ball = challenger.pos
+      next.possession = player.team
+      next.lastTackleTargetId = target.id
+      next.lastPlay = {
+        team: player.team,
+        type: 'tackle',
+        from: player.pos,
+        to: target.pos,
+        callout: duel.mode === 'clean' ? '¡QUITE Y CONTRA!' : '¡CHOQUE GANADO!',
+        counterAttack: true,
+      }
+      event =
+        duel.mode === 'clean'
+          ? `${player.name} recupera limpio y lanza el contraataque.`
+          : `${player.name} gana el choque físico ante ${target.name} y sale jugando.`
+      newEntries.push({ turn: turnNum, kind: 'match', text: event, highlight: true })
+    } else {
+      // 50/50 clash: ball pops loose to an adjacent open cell or stays contested
+      const d = direction(player.team)
+      const looseCandidates = [
+        { x: target.pos.x + 1, y: target.pos.y },
+        { x: target.pos.x - 1, y: target.pos.y },
+        { x: target.pos.x, y: target.pos.y + d },
+        { x: challenger.pos.x, y: challenger.pos.y + d },
+      ].filter((c) => isInsideBoard(c) && !isGoalCell(c) && !getPlayerAt(next, c))
+
+      if (looseCandidates.length) {
+        next.ball = looseCandidates[0]
+        next.possession = player.team
+        next.lastPlay = {
+          team: player.team,
+          type: 'tackle',
+          from: player.pos,
+          to: looseCandidates[0],
+          callout: '¡PELOTA DIVIDIDA!',
+          looseBall: true,
+        }
+        event = `¡Choque de trenes! ${player.name} traba a ${target.name} y la pelota queda dividida en ${formatPosition(looseCandidates[0])}.`
+      } else {
+        next.ball = challenger.pos
+        next.possession = player.team
+        next.lastTackleTargetId = target.id
+        next.lastPlay = { team: player.team, type: 'tackle', from: player.pos, to: target.pos, callout: '¡TRABADA!' }
+        event = `${player.name} traba con todo y recupera la pelota.`
+      }
+      newEntries.push({ turn: turnNum, kind: 'match', text: event, highlight: true })
+    }
   }
   if (action.type === 'shoot') {
     if (next.matchStats) next.matchStats[player.team].shots += 1
@@ -636,7 +758,7 @@ export function applyAction(state: GameState, action: Action): GameState {
   next.minute = Math.min(next.half === 1 ? HALF_DURATION : FULL_TIME, next.minute + timeDelta)
 
   if (next.status === 'playing' && !scoredGoal) {
-    const shifts = applyTeamFlow(next, player.id, player.team)
+    const shifts = applyTeamFlow(next, player.id, player.team, Boolean(next.lastPlay?.counterAttack))
     next.teamShifts = shifts
     next.actionCount += 1
     next.turn = otherTeam(state.turn)
@@ -710,7 +832,7 @@ export function previewAction(state: GameState, action: Action): ActionPreview {
  * automatically make 1-step tactical adjustments (support, forward run, or defensive shift)
  * so the team moves as a unit instead of leaving the ball carrier isolated.
  */
-function applyTeamFlow(state: GameState, actorId: string, team: Team): TeamShift[] {
+function applyTeamFlow(state: GameState, actorId: string, team: Team, counterAttack = false): TeamShift[] {
   const shifts: TeamShift[] = []
   const movedIds = new Set<string>([actorId])
   const carrier = getBallCarrier(state)
@@ -741,39 +863,40 @@ function applyTeamFlow(state: GameState, actorId: string, team: Team): TeamShift
   }
 
   if (carrier && carrier.team === team) {
-    // 1. Support runner: bring a nearby teammate closer to give support & passing option
-    const supportCandidates = state.players
-      .filter((p) => p.team === team && p.role !== 'arquero' && p.id !== carrier.id && !movedIds.has(p.id))
-      .filter((p) => distance(p.pos, carrier.pos) >= 2 && distance(p.pos, carrier.pos) <= 4)
-      .sort((a, b) => distance(a.pos, carrier.pos) - distance(b.pos, carrier.pos))
-
-    if (supportCandidates.length) {
-      const supporter = supportCandidates[0]
-      const dest = stepToward(supporter, carrier.pos, true)
-      if (dest) {
-        shifts.push({ playerId: supporter.id, playerName: supporter.name, from: { ...supporter.pos }, to: dest, reason: 'Acompaña en apoyo' })
-        supporter.pos = dest
-        movedIds.add(supporter.id)
-      }
-    }
-
-    // 2. Attacking runner: advance a forward/midfielder toward rival box without going offside
+    // On counter-attack, 2 attackers sprint straight into space
     const goalTarget = { x: Math.max(2, Math.min(6, carrier.pos.x === 4 ? 3 : 4)), y: team === 'azul' ? 1 : BOARD_HEIGHT - 2 }
     const attackRunners = state.players
       .filter((p) => p.team === team && (p.role === 'delantero' || p.role === 'enganche' || p.role === 'volante') && p.id !== carrier.id && !movedIds.has(p.id))
       .sort((a, b) => (team === 'azul' ? a.pos.y - b.pos.y : b.pos.y - a.pos.y))
 
     for (const runner of attackRunners) {
+      if (shifts.length >= (counterAttack ? 2 : 1)) break
       const dest = stepToward(runner, goalTarget, true)
       if (dest && !isOffside(state, carrier, { ...runner, pos: dest })) {
-        shifts.push({ playerId: runner.id, playerName: runner.name, from: { ...runner.pos }, to: dest, reason: 'Pica al espacio' })
+        shifts.push({ playerId: runner.id, playerName: runner.name, from: { ...runner.pos }, to: dest, reason: counterAttack ? 'Contraataque' : 'Pica al espacio' })
         runner.pos = dest
         movedIds.add(runner.id)
-        break
+      }
+    }
+
+    if (!counterAttack) {
+      const supportCandidates = state.players
+        .filter((p) => p.team === team && p.role !== 'arquero' && p.id !== carrier.id && !movedIds.has(p.id))
+        .filter((p) => distance(p.pos, carrier.pos) >= 2 && distance(p.pos, carrier.pos) <= 4)
+        .sort((a, b) => distance(a.pos, carrier.pos) - distance(b.pos, carrier.pos))
+
+      if (supportCandidates.length) {
+        const supporter = supportCandidates[0]
+        const dest = stepToward(supporter, carrier.pos, true)
+        if (dest) {
+          shifts.push({ playerId: supporter.id, playerName: supporter.name, from: { ...supporter.pos }, to: dest, reason: 'Acompaña en apoyo' })
+          supporter.pos = dest
+          movedIds.add(supporter.id)
+        }
       }
     }
   } else {
-    // Defending: shift up to 2 nearest field players toward the ball / defensive line
+    // Only 1 defender shifts to close space so the midfield stays open and dynamic
     const ownGoalY = team === 'azul' ? BOARD_HEIGHT - 1 : 0
     const blockPoint = {
       x: state.ball.x,
@@ -784,7 +907,7 @@ function applyTeamFlow(state: GameState, actorId: string, team: Team): TeamShift
       .sort((a, b) => distance(a.pos, state.ball) - distance(b.pos, state.ball))
 
     for (const def of defenders) {
-      if (shifts.length >= 2) break
+      if (shifts.length >= 1) break
       const dest = stepToward(def, blockPoint, false)
       if (dest) {
         shifts.push({ playerId: def.id, playerName: def.name, from: { ...def.pos }, to: dest, reason: 'Cierra espacios' })
