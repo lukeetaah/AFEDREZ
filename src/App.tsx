@@ -1,4 +1,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import { HalftimeModal } from './components/HalftimeModal'
+import { PenaltyModal } from './components/PenaltyModal'
+import { PlazaScreen } from './components/PlazaScreen'
 import { getCoachRecommendation, playAiTurn, type CoachRecommendation } from './game/ai'
 import {
   applyAction,
@@ -13,14 +16,16 @@ import {
   isInBox,
   legalShotTargets,
   previewAction,
+  resumeSecondHalf,
   type ActionPreview,
 } from './game/engine'
 import { createGuestSession, createHostSession, type OnlineMessage, type OnlineSession } from './game/online'
+import { resolvePenaltyKick } from './game/penalties'
+import { DEFAULT_AZUL_SQUAD, DEFAULT_ROJO_SQUAD, getProfile, pickAiSquad } from './game/roster'
 import { createTutorialState, TUTORIAL_STEPS } from './game/tutorial'
 import {
   BOARD_HEIGHT,
   BOARD_WIDTH,
-  MAX_ACTIONS,
   ROLE_LABEL,
   ROLE_SHORT,
   type Action,
@@ -29,14 +34,17 @@ import {
   type GameMode,
   type GameState,
   type NarrativeEntry,
+  type PenaltyKeeperChoice,
+  type PenaltyKickChoice,
   type Player,
+  type PlayerProfile,
   type Position,
   type Team,
   samePosition,
 } from './game/types'
 import './styles.css'
 
-type Screen = 'menu' | 'online-lobby' | 'game'
+type Screen = 'menu' | 'plaza' | 'online-lobby' | 'game'
 
 const BASE_URL = `${window.location.origin}${import.meta.env.BASE_URL}`
 
@@ -60,6 +68,7 @@ function App() {
   const [showHowTo, setShowHowTo] = useState(false)
   const [coachEnabled, setCoachEnabled] = useState(true)
   const [hoveredAction, setHoveredAction] = useState<Action | undefined>(undefined)
+  const [draftSquad, setDraftSquad] = useState<string[]>(DEFAULT_AZUL_SQUAD)
   const [goalBanner, setGoalBanner] = useState<{ team: Team; text: string } | undefined>(undefined)
   const sessionRef = useRef<OnlineSession | undefined>(undefined)
   const stateRef = useRef(state)
@@ -117,12 +126,22 @@ function App() {
   useEffect(() => () => closeSession(), [closeSession])
 
   useEffect(() => {
-    if (screen !== 'game' || mode !== 'ia' || tutorialActive || state.status !== 'playing' || state.turn !== 'rojo') return
+    if (
+      screen !== 'game' ||
+      mode !== 'ia' ||
+      tutorialActive ||
+      state.status !== 'playing' ||
+      state.phase === 'halftime' ||
+      state.phase === 'penalties' ||
+      state.turn !== 'rojo'
+    ) {
+      return
+    }
     const timer = window.setTimeout(() => setState((current) => playAiTurn(current, 'rojo', difficulty)), 460)
     return () => window.clearTimeout(timer)
   }, [difficulty, mode, screen, state, tutorialActive])
 
-  const startGame = (nextMode: GameMode, nextDifficulty?: AiDifficulty) => {
+  const openPlaza = (nextMode: GameMode, nextDifficulty?: AiDifficulty) => {
     closeSession()
     setTutorialActive(false)
     setTutorialStep(0)
@@ -132,11 +151,42 @@ function App() {
       setCoachEnabled(nextDifficulty !== 'desafiante')
     }
     setMode(nextMode)
-    setState(createInitialState())
+    setScreen('plaza')
+  }
+
+  const startGame = (nextMode: GameMode, nextDifficulty?: AiDifficulty, customAzulSquad?: string[]) => {
+    closeSession()
+    setTutorialActive(false)
+    setTutorialStep(0)
+    setGoalBanner(undefined)
+    const activeDiff = nextDifficulty ?? difficulty
+    if (nextDifficulty) {
+      setDifficulty(nextDifficulty)
+      setCoachEnabled(nextDifficulty !== 'desafiante')
+    }
+    setMode(nextMode)
+    const azulSquad = customAzulSquad ?? draftSquad
+    const rojoSquad = nextMode === 'ia' ? pickAiSquad(activeDiff) : DEFAULT_ROJO_SQUAD
+    setState(createInitialState({ azulSquad, rojoSquad }))
     setSelectedId(undefined)
     setPendingOptions([])
     setHoveredAction(undefined)
     setScreen('game')
+  }
+
+  const toggleDraftPlayer = (profile: PlayerProfile) => {
+    setDraftSquad((prev) => {
+      if (profile.role === 'arquero') {
+        const withoutKeeper = prev.filter((id) => getProfile(id)?.role !== 'arquero')
+        return [profile.id, ...withoutKeeper]
+      }
+      if (prev.includes(profile.id)) {
+        return prev.filter((id) => id !== profile.id)
+      }
+      const fieldCount = prev.filter((id) => getProfile(id)?.role !== 'arquero').length
+      if (fieldCount >= 6) return prev
+      return [...prev, profile.id]
+    })
   }
 
   const startTutorial = () => {
@@ -278,12 +328,25 @@ function App() {
       <Menu
         difficulty={difficulty}
         onChangeDifficulty={setDifficulty}
-        onStart={(m) => startGame(m, difficulty)}
+        onStart={(m) => openPlaza(m, difficulty)}
         onStartTutorial={startTutorial}
         onInvite={startOnlineHost}
         onHowTo={() => setShowHowTo(true)}
         showHowTo={showHowTo}
         closeHowTo={() => setShowHowTo(false)}
+      />
+    )
+  }
+  if (screen === 'plaza') {
+    return (
+      <PlazaScreen
+        mode={mode}
+        difficulty={difficulty}
+        selectedIds={draftSquad}
+        onTogglePlayer={toggleDraftPlayer}
+        onApplyPreset={setDraftSquad}
+        onConfirm={() => startGame(mode, difficulty, draftSquad)}
+        onBack={() => setScreen('menu')}
       />
     )
   }
@@ -347,6 +410,20 @@ function App() {
         onHowTo={() => setShowHowTo(true)}
       />
       {showHowTo && <HowTo onClose={() => setShowHowTo(false)} onStartTutorial={() => { setShowHowTo(false); startTutorial() }} />}
+      {state.phase === 'halftime' && !tutorialActive && (
+        <HalftimeModal state={state} onContinue={() => setState((current) => resumeSecondHalf(current))} />
+      )}
+      {state.phase === 'penalties' && state.penalties && !tutorialActive && (
+        <PenaltyModal
+          state={state}
+          mode={mode}
+          difficulty={difficulty}
+          localTeam={localTeam}
+          onResolveKick={(kick: PenaltyKickChoice, keeper: PenaltyKeeperChoice) =>
+            setState((current) => resolvePenaltyKick(current, kick, keeper))
+          }
+        />
+      )}
     </>
   )
 }
@@ -588,7 +665,14 @@ function GameScreen({
             ? `IA (${DIFFICULTY_INFO[difficulty].label}) pensando…`
             : `Juega ${state.turn === 'azul' ? 'Barrio Sur' : 'Barrio Norte'}`
 
-  const displayedAction = Math.min(state.actionCount + (state.status === 'playing' ? 1 : 0), MAX_ACTIONS)
+  const clockLabel =
+    state.phase === 'halftime'
+      ? "ENTRETIEMPO · 45'"
+      : state.phase === 'penalties'
+        ? 'PENALES'
+        : state.half === 1
+          ? `1.º TIEMPO · ${state.minute}'`
+          : `2.º TIEMPO · ${state.minute}'`
   const narrativeList: NarrativeEntry[] =
     state.narrative && state.narrative.length
       ? state.narrative
@@ -652,8 +736,8 @@ function GameScreen({
         <Score team="azul" score={state.scores.azul} active={state.turn === 'azul'} subtitle="Tu equipo · Ataca ↑" />
         <div className="score-center">
           <span className={`turn-pill ${state.status === 'finished' ? 'finished' : isMyTurn ? 'mine' : ''}`}>{turnLabel}</span>
-          <span className="action-count">
-            Jugada {displayedAction} / {MAX_ACTIONS} · A 3 goles
+          <span className={`action-count ${state.minute >= 80 && state.phase === 'second_half' ? 'urgent-clock' : ''}`}>
+            {clockLabel} · A 3 goles
           </span>
         </div>
         <Score team="rojo" score={state.scores.rojo} active={state.turn === 'rojo'} subtitle="Rival · Ataca ↓" />
@@ -791,16 +875,36 @@ function GameScreen({
           <div className="panel-section">
             <div className="section-kicker">JUGADOR SELECCIONADO</div>
             {selected ? (
-              <div className="selected-player">
-                <PlayerBadge player={selected} />
-                <div>
-                  <strong>{selected.name}</strong>
-                  <span>{ROLE_LABEL[selected.role]}</span>
+              <>
+                <div className="selected-player">
+                  <PlayerBadge player={selected} />
+                  <div>
+                    <strong>{selected.name}</strong>
+                    <span>{ROLE_LABEL[selected.role]} · Aire {selected.stamina}%</span>
+                  </div>
+                  <button className="clear-button" onClick={onClearSelection} aria-label="Limpiar selección">
+                    ×
+                  </button>
                 </div>
-                <button className="clear-button" onClick={onClearSelection} aria-label="Limpiar selección">
-                  ×
-                </button>
-              </div>
+                <div className="selected-meta">
+                  <div className="stamina-bar-lg">
+                    <div
+                      className={`stamina-fill ${selected.stamina <= 25 ? 'low' : selected.stamina <= 55 ? 'mid' : ''}`}
+                      style={{ width: `${selected.stamina}%` }}
+                    />
+                  </div>
+                  {selected.profileId && getProfile(selected.profileId) && (
+                    <p className="selected-bio">“{getProfile(selected.profileId)!.bio}”</p>
+                  )}
+                  <div className="selected-pills">
+                    <span>VEL {selected.stats.velocidad}</span>
+                    <span>PAS {selected.stats.pase}</span>
+                    <span>GAM {selected.stats.gambeta}</span>
+                    <span>FZA {selected.stats.fuerza}</span>
+                    <span>POT {selected.stats.potencia}</span>
+                  </div>
+                </div>
+              </>
             ) : (
               <p className="empty-selection">Seleccioná un jugador de tu equipo para ver sus opciones en la cancha.</p>
             )}
@@ -1017,11 +1121,15 @@ function Pitch({
 }
 
 function PlayerPiece({ player, selected, hasBall }: { player: Player; selected: boolean; hasBall: boolean }) {
+  const shortLabel = player.name.replace('El ', '')
   return (
-    <span className={`player-piece ${player.team} role-${player.role} ${selected ? 'is-selected' : ''} ${hasBall ? 'is-carrier' : ''}`}>
+    <span className={`player-piece ${player.team} role-${player.role} ${selected ? 'is-selected' : ''} ${hasBall ? 'is-carrier' : ''} ${player.stamina <= 25 ? 'is-tired' : ''}`}>
       <span className="jersey-pattern" />
       <strong>{ROLE_SHORT[player.role]}</strong>
-      <small>{player.name.replace('El ', '')}</small>
+      <small>{shortLabel}</small>
+      <span className="piece-stamina" aria-hidden="true">
+        <i style={{ width: `${player.stamina}%` }} className={player.stamina <= 25 ? 'low' : player.stamina <= 55 ? 'mid' : ''} />
+      </span>
     </span>
   )
 }

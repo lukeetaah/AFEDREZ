@@ -3,13 +3,77 @@ export const BOARD_HEIGHT = 7
 export const MAX_ACTIONS = 60
 export const GOALS_TO_WIN = 3
 
+export const HALF_DURATION = 45
+export const FULL_TIME = 90
+
 export type Team = 'azul' | 'rojo'
 export type Role = 'arquero' | 'defensor' | 'volante' | 'enganche' | 'delantero'
 export type Position = { x: number; y: number }
 export type GameMode = 'ia' | 'local' | 'online'
 export type AiDifficulty = 'principiante' | 'normal' | 'desafiante'
-export type ShotOutcome = 'goal' | 'saved' | 'blocked'
+export type ShotOutcome = 'goal' | 'saved' | 'rebound' | 'wide' | 'blocked'
 export type NarrativeKind = 'match' | 'tactic' | 'coach'
+export type MatchPhase = 'first_half' | 'halftime' | 'second_half' | 'penalties' | 'finished'
+
+export type PlayerStats = {
+  velocidad: number
+  agilidad: number
+  control: number
+  gambeta: number
+  pase: number
+  potencia: number
+  precision: number
+  fuerza: number
+  quite: number
+  resistencia: number
+}
+
+export type PlayerProfile = {
+  id: string
+  name: string
+  nickname: string
+  role: Role
+  archetype: string
+  bio: string
+  strengths: string[]
+  weaknesses: string[]
+  stats: PlayerStats
+}
+
+export type PenaltyDirection = 'left' | 'center' | 'right'
+export type PenaltyHeight = 'low' | 'mid' | 'high'
+export type PenaltyPower = 'placed' | 'normal' | 'rocket'
+
+export type PenaltyKickChoice = {
+  direction: PenaltyDirection
+  height: PenaltyHeight
+  power: PenaltyPower
+}
+
+export type PenaltyKeeperChoice = {
+  dive: PenaltyDirection
+  height: PenaltyHeight
+}
+
+export type PenaltyKickLog = {
+  round: number
+  team: Team
+  kickerName: string
+  scored: boolean
+  outcome: 'goal' | 'saved' | 'miss'
+  text: string
+}
+
+export type PenaltyState = {
+  kicks: Record<Team, Array<'goal' | 'miss' | 'saved'>>
+  scores: Record<Team, number>
+  currentTeam: Team
+  round: number
+  suddenDeath: boolean
+  awaitingKickChoice?: PenaltyKickChoice
+  lastKick?: PenaltyKickLog
+  winner?: Team
+}
 
 export type NarrativeEntry = {
   turn: number
@@ -40,7 +104,11 @@ export type Player = {
   team: Team
   role: Role
   name: string
+  nickname?: string
+  profileId?: string
   pos: Position
+  stats: PlayerStats
+  stamina: number
 }
 
 export type Action =
@@ -68,6 +136,11 @@ export type GameState = {
   teamShifts?: TeamShift[]
   kickoffNumber: number
   lastTackleTargetId?: string
+  half: 1 | 2
+  minute: number
+  phase: MatchPhase
+  penalties?: PenaltyState
+  matchStats?: Record<Team, { shots: number; passes: number; tackles: number }>
 }
 
 export type ActionOption = {

@@ -161,20 +161,27 @@ function chooseChallengingAction(state: GameState, actions: Action[], team: Team
 function quickActionScore(state: GameState, action: Action, team: Team): number {
   const player = getPlayer(state, action.playerId)
   if (!player) return -999
+  const rival = otherTeam(team)
+  const trailingLate = state.minute >= 65 && state.scores[team] < state.scores[rival]
+  const leadingLate = state.minute >= 70 && state.scores[team] > state.scores[rival]
+  const fatiguePenalty = player.stamina < 25 ? -15 : 0
+
   if (action.type === 'shoot') {
     const outcome = evaluateShot(state, player, action.target).outcome
-    return outcome === 'goal' ? 1000 : -50
+    if (outcome === 'goal') return 1000
+    if (outcome === 'rebound') return trailingLate ? 110 : 60
+    return -50
   }
-  if (action.type === 'tackle') return 140 + (player.role === 'defensor' ? 12 : 0)
+  if (action.type === 'tackle') return 140 + player.stats.quite * 2 + (trailingLate ? 25 : 0) + fatiguePenalty
   if (action.type === 'dribble') {
     const advance = team === 'azul' ? player.pos.y - action.to.y : action.to.y - player.pos.y
-    return 95 + advance * 14 + (isInBox(team, action.to) ? 90 : 0)
+    return 95 + player.stats.gambeta * 2 + advance * 14 + (isInBox(team, action.to) ? 90 : 0) + (leadingLate ? -15 : 0) + fatiguePenalty
   }
   if (action.type === 'pass') {
     if (evaluatePass(state, player, action.to).interceptedBy) return -120
     const target = action.to
     const advance = team === 'azul' ? player.pos.y - target.y : target.y - player.pos.y
-    return 75 + advance * 14 + (isInBox(team, target) ? 110 : isInAttackZone(team, target) ? 45 : 0)
+    return 75 + player.stats.pase * 2 + advance * 14 + (isInBox(team, target) ? 110 : isInAttackZone(team, target) ? 45 : 0) + (leadingLate ? 25 : 0)
   }
   const to = action.to
   const carrying = samePosition(state.ball, player.pos) && player.team === state.possession
@@ -186,7 +193,8 @@ function quickActionScore(state: GameState, action: Action, team: Team): number 
     state.lastPlay.team === team &&
     samePosition(state.lastPlay.to, player.pos) &&
     samePosition(state.lastPlay.from, to)
-  return 20 + towardGoal * (carrying ? 18 : 8) + centrality * 2 + carrierBonus - (isBacktrack ? 35 : 0)
+  const urgencyMult = trailingLate ? 1.35 : leadingLate ? 0.7 : 1
+  return 20 + towardGoal * (carrying ? 18 : 8) * urgencyMult + centrality * 2 + carrierBonus - (isBacktrack ? 35 : 0) + fatiguePenalty
 }
 
 export function evaluateBoard(state: GameState, team: Team): number {
@@ -199,9 +207,11 @@ export function evaluateBoard(state: GameState, team: Team): number {
 
   let score = (state.scores[team] - state.scores[rival]) * 4000
   const carrier = getBallCarrier(state)
+  const trailingLate = state.minute >= 65 && state.scores[team] < state.scores[rival]
+  const leadingLate = state.minute >= 70 && state.scores[team] > state.scores[rival]
 
-  if (state.possession === team) score += 160
-  else score -= 160
+  if (state.possession === team) score += leadingLate ? 240 : 160
+  else score -= trailingLate ? 220 : 160
 
   const goalY = (t: Team) => (t === 'azul' ? 0 : BOARD_HEIGHT - 1)
   const distToGoal = (t: Team, pos: Position) => Math.abs(pos.y - goalY(t)) + Math.abs(pos.x - 4) * 0.4
